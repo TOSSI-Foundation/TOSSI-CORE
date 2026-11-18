@@ -85,17 +85,19 @@ Add subscribers in TOSSI NMS at `http://<server>:5000`.
 | `nfs/lmf` | [tossi-lmf](https://github.com/TOSSI-Foundation/tossi-lmf) | Location Management (positioning) |
 | `nfs/mcx` | [tossi-mcx](https://github.com/TOSSI-Foundation/tossi-mcx) | Mission-critical services (MCPTT, MCData, MCVideo) |
 | `libs/tossi-libs` | [tossi-libs](https://github.com/TOSSI-Foundation/tossi-libs) | shared Go libraries: OpenAPI, NAS, NGAP, logging |
+| `pod-init/` | (this repo) | the init container of the network functions' pods (image `tossi-core-pod-init`) |
 | `deploy/` | (this repo) | one-command install, test and values |
 
 Every submodule is pinned to the same release tag as this repository.
 
 ## Images
 
-This repository builds no image. Each network function's own repository builds and publishes its image, named after that repository and tagged with the release:
+Each network function's own repository builds and publishes its image, named after that repository and tagged with the release. This repository builds one image itself: `pod-init/` (the init container of the network functions' pods), published as `tossi-core-pod-init`:
 
 ```
 tossi-dockerhub/tossi-amf:1.0.0
 tossi-dockerhub/tossi-upf-bess:1.0.0     # repos that build several images: <repo>-<part>
+tossi-dockerhub/tossi-core-pod-init:1.0.0
 ```
 
 `deploy/values.yaml` pins exactly these versions, so a TOSSI-CORE release always installs the images built from the submodules it pins.
