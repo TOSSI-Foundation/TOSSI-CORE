@@ -18,5 +18,3 @@ use (
 	./libs/tossi-libs
 )
 
-// every NF builds against the library of this checkout
-replace github.com/TOSSI-Foundation/Tossi-libs => ./libs/tossi-libs
