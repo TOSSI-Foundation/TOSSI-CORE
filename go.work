@@ -15,6 +15,8 @@ use (
 	./nfs/udm
 	./nfs/udr
 	./nfs/upf
-	./libs/tossi-libs
 )
 
+// the shared library of this checkout, for every network function (their own go.mod points at the sibling
+// repo ../tossi-libs, used when a network function is built on its own)
+replace github.com/TOSSI-Foundation/Tossi-libs => ./libs/tossi-libs
