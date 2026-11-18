@@ -1,0 +1,45 @@
+[submodule "nfs/amf"]
+	path = nfs/amf
+	url = ../tossi-amf
+[submodule "nfs/smf"]
+	path = nfs/smf
+	url = ../tossi-smf
+[submodule "nfs/upf"]
+	path = nfs/upf
+	url = ../tossi-upf
+[submodule "nfs/eupf"]
+	path = nfs/eupf
+	url = ../tossi-eupf
+[submodule "nfs/nrf"]
+	path = nfs/nrf
+	url = ../tossi-nrf
+[submodule "nfs/ausf"]
+	path = nfs/ausf
+	url = ../tossi-ausf
+[submodule "nfs/udm"]
+	path = nfs/udm
+	url = ../tossi-udm
+[submodule "nfs/udr"]
+	path = nfs/udr
+	url = ../tossi-udr
+[submodule "nfs/pcf"]
+	path = nfs/pcf
+	url = ../tossi-pcf
+[submodule "nfs/nssf"]
+	path = nfs/nssf
+	url = ../tossi-nssf
+[submodule "nfs/nef"]
+	path = nfs/nef
+	url = ../tossi-nef
+[submodule "nfs/nwdaf"]
+	path = nfs/nwdaf
+	url = ../tossi-nwdaf
+[submodule "nfs/lmf"]
+	path = nfs/lmf
+	url = ../tossi-lmf
+[submodule "nfs/mcx"]
+	path = nfs/mcx
+	url = ../tossi-mcx
+[submodule "libs/tossi-libs"]
+	path = libs/tossi-libs
+	url = ../tossi-libs
