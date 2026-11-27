@@ -11,6 +11,7 @@ use (
 	./nfs/nssf
 	./nfs/nwdaf
 	./nfs/pcf
+	./nfs/senf
 	./nfs/smf
 	./nfs/udm
 	./nfs/udr

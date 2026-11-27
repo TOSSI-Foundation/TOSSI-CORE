@@ -43,3 +43,6 @@
 [submodule "libs/tossi-libs"]
 	path = libs/tossi-libs
 	url = ../tossi-libs
+[submodule "nfs/senf"]
+	path = nfs/senf
+	url = ../tossi-senf
