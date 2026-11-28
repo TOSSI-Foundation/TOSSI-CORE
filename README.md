@@ -114,4 +114,4 @@ To change one network function, work in its own repository, tag a release, then 
 
 ## Licence
 
-Each network function keeps the licence of the project it comes from (Apache-2.0 for the omec-project and free5GC components). See `LICENSES/` and `UPSTREAM.md` in each repository.
+Each network function keeps the licence of the project it comes from (Apache-2.0). See `LICENSES/` and `UPSTREAM.md` in each repository.
