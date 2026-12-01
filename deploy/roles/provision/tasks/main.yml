@@ -1,0 +1,204 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# The network in vars/core.yml written into the core's own config store through its REST API: the tracking area and
+# the UPF (inventory), the subscribers, one device group per DNN (UE pool, DNS, MTU, QoS; every SIM in every group)
+# and the network slice that ties them to the PLMN. Read first, write only what differs: a second run writes
+# nothing, and an existing subscriber is never overwritten.
+
+- name: The store's address in the cluster
+  ansible.builtin.command: "{{ tc_kubectl }} -n {{ tc_ns }} get service webui -o jsonpath={.spec.clusterIP}"
+  become: "{{ k8s.become }}"
+  register: pv_ip
+  changed_when: false
+
+- name: The API, its UPF name and the bodies we want
+  ansible.builtin.set_fact:
+    pv_api: "http://{{ pv_ip.stdout }}:5000"
+    pv_upf: "upf.{{ tc_ns }}.svc.cluster.local"
+    pv_ta: "{{ {'name': 'tac-' ~ network.tac, 'tac': network.tac | int} }}"
+    pv_plmn: "{{ network.plmn.mcc }}{{ network.plmn.mnc }}"
+
+- name: The store answers
+  ansible.builtin.uri: {url: "{{ pv_api }}/config/v1/network-slice", status_code: [200, 401]}
+  register: pv_up
+  until: pv_up.status in [200, 401]
+  retries: 60
+  delay: 5
+
+- name: Sign in
+  when: store.authentication | bool
+  no_log: true
+  block:
+    - name: Log in as the store's admin
+      ansible.builtin.uri:
+        url: "{{ pv_api }}/login"
+        method: POST
+        body_format: json
+        body: {username: "{{ store.admin_user }}", password: "{{ store.admin_password }}"}
+        status_code: [200, 401, 403, 404]
+      register: pv_login
+
+    # a new store has no account: its first account is made here (the store refuses that once one exists)
+    - name: First account
+      ansible.builtin.uri:
+        url: "{{ pv_api }}/config/v1/account"
+        method: POST
+        body_format: json
+        body: {username: "{{ store.admin_user }}", password: "{{ store.admin_password }}"}
+        status_code: [201]
+      register: pv_acct
+      failed_when: false
+      when: pv_login.status != 200
+
+    - name: The store took the account
+      ansible.builtin.assert:
+        that: pv_login.status == 200 or pv_acct.status == 201
+        fail_msg: >-
+          the store refused the first account (HTTP {{ pv_acct.status | default('?') }}:
+          {{ (pv_acct.json | default({})).error | default('') }}). If it already has accounts, set store.admin_user and
+          store.admin_password to one of them.
+        quiet: true
+      no_log: false
+
+    - name: Log in again
+      ansible.builtin.uri:
+        url: "{{ pv_api }}/login"
+        method: POST
+        body_format: json
+        body: {username: "{{ store.admin_user }}", password: "{{ store.admin_password }}"}
+        status_code: [200]
+      register: pv_login2
+      when: pv_login.status != 200
+
+    - name: The session
+      ansible.builtin.set_fact:
+        pv_headers: {Authorization: "Bearer {{ (pv_login2.json.token if pv_login.status != 200 else pv_login.json.token) }}"}
+
+- name: No sign-in needed
+  ansible.builtin.set_fact:
+    pv_headers: {}
+  when: not store.authentication | bool
+
+# --- inventory: the tracking area (the AMF learns its TAC from it) and the UPF ----------------------------------------
+- name: Inventory now
+  ansible.builtin.uri: {url: "{{ pv_api }}/config/v1/inventory/{{ item }}", headers: "{{ pv_headers }}"}
+  loop: [gnb, upf]
+  register: pv_inv
+
+- name: The tracking area
+  ansible.builtin.uri:
+    url: "{{ pv_api }}/config/v1/inventory/gnb"
+    method: POST
+    headers: "{{ pv_headers }}"
+    body_format: json
+    body: "{{ pv_ta }}"
+    status_code: [200, 201]
+  when: (pv_inv.results[0].json | default([]) or []) | selectattr('name', 'equalto', pv_ta.name) | list | length == 0
+  changed_when: true
+
+- name: The UPF
+  ansible.builtin.uri:
+    url: "{{ pv_api }}/config/v1/inventory/upf"
+    method: POST
+    headers: "{{ pv_headers }}"
+    body_format: json
+    body: {hostname: "{{ pv_upf }}", port: "8805"}
+    status_code: [200, 201]
+  when: (pv_inv.results[1].json | default([]) or []) | selectattr('hostname', 'equalto', pv_upf) | list | length == 0
+  changed_when: true
+
+# --- subscribers ----------------------------------------------------------------------------------------------------
+- name: Subscribers the store has
+  ansible.builtin.uri: {url: "{{ pv_api }}/api/subscriber", headers: "{{ pv_headers }}"}
+  register: pv_subs
+
+- name: Add the missing subscribers
+  ansible.builtin.uri:
+    url: "{{ pv_api }}/api/subscriber/imsi-{{ item.imsi }}"
+    method: POST
+    headers: "{{ pv_headers }}"
+    body_format: json
+    body: {plmnID: "{{ pv_plmn }}", key: "{{ item.key }}", opc: "{{ item.opc }}", sequenceNumber: "{{ item.sqn | default('000000000020') }}"}
+    status_code: [200, 201]
+  loop: "{{ subscribers }}"
+  loop_control: {label: "imsi-{{ item.imsi }}"}
+  when: ('imsi-' ~ item.imsi) not in ((pv_subs.json | default([]) or []) | map(attribute='ueId') | list)
+  changed_when: true
+  no_log: false
+
+# --- device groups, one per DNN -------------------------------------------------------------------------------------
+- name: Device groups now
+  ansible.builtin.uri:
+    url: "{{ pv_api }}/config/v1/device-group/{{ network.slice.name }}-{{ item.name }}"
+    headers: "{{ pv_headers }}"
+    status_code: [200, 404]
+  loop: "{{ network.dnns }}"
+  loop_control: {label: "{{ item.name }}"}
+  register: pv_dg
+
+- name: Write each device group that differs
+  vars:
+    have: "{{ pv_dg.results[idx].json | default({}) if pv_dg.results[idx].status == 200 else {} }}"
+    q: "{{ item.qos | default({}) }}"
+    fiveqi: "{{ q.five_qi | default(9) | int }}"
+    # one Jinja expression, so the numbers reach the store as JSON numbers (a "{{ x | int }}" inside a YAML dict stays text)
+    ide: >-
+      {{ {'dnn': item.name, 'ue-ip-pool': item.ue_pool,
+          'dns-primary': network.dns[0] | default(''), 'dns-secondary': network.dns[1] | default(''),
+          'mtu': network.mtu | int,
+          'ue-dnn-qos': {'dnn-mbr-uplink': (q.uplink_mbps | default(200) | int) * 1000000,
+                         'dnn-mbr-downlink': (q.downlink_mbps | default(1000) | int) * 1000000,
+                         'bitrate-unit': 'bps',
+                         'traffic-class': {'name': q.traffic_class | default('platinum'),
+                                           'arp': q.arp | default(6) | int,
+                                           'pdb': {1: 100, 2: 150, 5: 100, 7: 100}.get(fiveqi | int, 300),
+                                           'pelr': {1: 2, 2: 3, 7: 3}.get(fiveqi | int, 6),
+                                           'qci': fiveqi | int}}} }}
+    want:
+      group-name: "{{ network.slice.name }}-{{ item.name }}"
+      site-info: tossi
+      ip-domain-name: "pool{{ idx + 1 }}"
+      imsis: "{{ ((have.imsis | default([]) or []) + (subscribers | map(attribute='imsi') | map('string') | list)) | unique | sort }}"
+      ip-domain-expanded: "{{ ide }}"
+  ansible.builtin.uri:
+    url: "{{ pv_api }}/config/v1/device-group/{{ network.slice.name }}-{{ item.name }}"
+    method: "{{ 'PUT' if have else 'POST' }}"
+    headers: "{{ pv_headers }}"
+    body_format: json
+    body: "{{ want }}"
+    status_code: [200, 201, 204]
+  loop: "{{ network.dnns }}"
+  loop_control: {index_var: idx, label: "{{ item.name }}: {{ item.ue_pool }}"}
+  when: not (want | tossi_holds(have))
+  changed_when: true
+
+# --- the network slice ----------------------------------------------------------------------------------------------
+- name: The slice now
+  ansible.builtin.uri:
+    url: "{{ pv_api }}/config/v1/network-slice/{{ network.slice.name }}"
+    headers: "{{ pv_headers }}"
+    status_code: [200, 404]
+  register: pv_sl
+
+- name: Write the slice if it differs
+  vars:
+    have: "{{ pv_sl.json | default({}) if pv_sl.status == 200 else {} }}"
+    want:
+      slice-name: "{{ network.slice.name }}"
+      slice-id: {sst: "{{ network.slice.sst | string }}", sd: "{{ network.slice.sd | string }}"}
+      site-device-group: "{{ network.dnns | map(attribute='name') | map('regex_replace', '^', network.slice.name ~ '-') | list }}"
+      site-info:
+        site-name: tossi
+        plmn: {mcc: "{{ network.plmn.mcc | string }}", mnc: "{{ network.plmn.mnc | string }}"}
+        gNodeBs: ["{{ pv_ta }}"]
+        upf: {upf-name: "{{ pv_upf }}", upf-port: "8805"}
+  ansible.builtin.uri:
+    url: "{{ pv_api }}/config/v1/network-slice/{{ network.slice.name }}"
+    method: "{{ 'PUT' if have else 'POST' }}"
+    headers: "{{ pv_headers }}"
+    body_format: json
+    body: "{{ want }}"
+    status_code: [200, 201, 204]
+  when: not (want | tossi_holds(have))
+  changed_when: true

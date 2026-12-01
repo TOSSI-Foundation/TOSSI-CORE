@@ -1,0 +1,58 @@
+{{/*
+SPDX-FileCopyrightText: 2026 TOSSI Foundation
+SPDX-License-Identifier: Apache-2.0
+
+One CA for the whole core, and a certificate from it for every NF that serves HTTPS on the SBI. Made once at the
+first install and read back on every upgrade (lookup), so a redeploy keeps the same CA and certificates and pods are
+not rolled for nothing. core-ca holds the CA key; the pods mount only its ca.crt.
+*/}}
+{{- $ns := .Release.Namespace }}
+{{- $old := lookup "v1" "Secret" $ns "core-ca" }}
+{{- $caCrt := "" }}{{- $caKey := "" }}
+{{- if and $old $old.data }}
+{{- $caCrt = index $old.data "ca.crt" | b64dec }}{{- $caKey = index $old.data "ca.key" | b64dec }}
+{{- else }}
+{{- $ca := genCA "TOSSI Core CA" 3650 }}
+{{- $caCrt = $ca.Cert }}{{- $caKey = $ca.Key }}
+{{- end }}
+{{- $signer := buildCustomCert ($caCrt | b64enc) ($caKey | b64enc) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: core-ca
+  labels: {{- include "tossi.labels" (list "core-ca" $) | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  ca.crt: {{ $caCrt | b64enc }}
+  ca.key: {{ $caKey | b64enc }}
+{{- $nfs := list "nrf" "amf" "smf" "ausf" "udm" "udr" "pcf" "nssf" }}
+{{- if .Values.nwdaf.enabled }}{{ $nfs = append $nfs "nwdaf" }}{{ end }}
+{{- if .Values.lmf.enabled }}{{ $nfs = append $nfs "lmf" }}{{ end }}
+{{- if .Values.nef.enabled }}{{ $nfs = append $nfs "nef" }}{{ end }}
+{{- if .Values.senf.enabled }}{{ $nfs = append $nfs "senf" }}{{ end }}
+{{- range $nf := $nfs }}
+{{- $name := printf "%s-tls" $nf }}
+{{- $have := lookup "v1" "Secret" $ns $name }}
+{{- $crt := "" }}{{- $key := "" }}
+{{- if and $have $have.data (eq (index $have.metadata.annotations "tossi.org/ca" | default "") (sha256sum $caCrt)) }}
+{{- $crt = index $have.data "tls.crt" | b64dec }}{{- $key = index $have.data "tls.key" | b64dec }}
+{{- else }}
+{{- $dns := list $nf (printf "%s.%s" $nf $ns) (printf "%s.%s.svc" $nf $ns) (printf "%s.%s.svc.cluster.local" $nf $ns) }}
+{{- $c := genSignedCert $nf nil $dns 3650 $signer }}
+{{- $crt = $c.Cert }}{{- $key = $c.Key }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels: {{- include "tossi.labels" (list $nf $) | nindent 4 }}
+  annotations:
+    tossi.org/ca: {{ sha256sum $caCrt }}
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ $crt | b64enc }}
+  tls.key: {{ $key | b64enc }}
+{{- end }}

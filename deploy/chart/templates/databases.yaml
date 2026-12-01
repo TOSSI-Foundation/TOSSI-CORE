@@ -1,0 +1,139 @@
+{{/*
+SPDX-FileCopyrightText: 2026 TOSSI Foundation
+SPDX-License-Identifier: Apache-2.0
+
+The core's databases. MongoDB: one member of replica set rs0 (the NFs and the store use change streams and
+transactions, which need a replica set); a sidecar initiates the set once and then idles. Kafka: one KRaft node
+(broker + controller) for the AMF/SMF analytics stream the NWDAF reads.
+*/}}
+{{- $mongoHost := include "tossi.fqdn" (list "mongodb-0.mongodb" .) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongodb
+  labels: {{- include "tossi.labels" (list "mongodb" .) | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{- include "tossi.selector" (list "mongodb" .) | nindent 4 }}
+  ports:
+    - {name: mongodb, port: 27017, targetPort: 27017}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongodb
+  labels: {{- include "tossi.labels" (list "mongodb" .) | nindent 4 }}
+spec:
+  serviceName: mongodb
+  replicas: 1
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "mongodb" .) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tossi.labels" (list "mongodb" .) | nindent 8 }}
+    spec:
+      containers:
+        - name: mongodb
+          image: {{ .Values.images.mongodb }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          args: ["--replSet", "rs0", "--bind_ip_all"]
+          ports: [{containerPort: 27017, name: mongodb}]
+          readinessProbe:
+            exec: {command: ["mongosh", "--quiet", "--eval", "db.hello().isWritablePrimary ? 0 : quit(1)"]}
+            periodSeconds: 10
+            timeoutSeconds: 20
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket: {port: 27017}
+            periodSeconds: 20
+            failureThreshold: 6
+          volumeMounts: [{name: data, mountPath: /data/db}]
+        - name: rs-init
+          image: {{ .Values.images.mongodb }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              until mongosh --quiet --host 127.0.0.1 --eval 'db.adminCommand({ping: 1}).ok' >/dev/null 2>&1; do sleep 2; done
+              mongosh --quiet --host 127.0.0.1 --eval '
+                try { rs.status().ok } catch (e) {
+                  rs.initiate({_id: "rs0", members: [{_id: 0, host: "{{ $mongoHost }}:27017"}]})
+                }'
+              echo "replica set rs0 ready"
+              exec sleep infinity
+      volumes:
+        - name: data
+{{- if .Values.mongodb.persistence.enabled }}
+          hostPath: {path: {{ .Values.mongodb.persistence.host_path }}, type: DirectoryOrCreate}
+{{- else }}
+          emptyDir: {}
+{{- end }}
+{{- if .Values.kafka.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  labels: {{- include "tossi.labels" (list "kafka" .) | nindent 4 }}
+spec:
+  selector: {{- include "tossi.selector" (list "kafka" .) | nindent 4 }}
+  ports:
+    - {name: client, port: 9092, targetPort: 9092}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-nodes
+  labels: {{- include "tossi.labels" (list "kafka" .) | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {{- include "tossi.selector" (list "kafka" .) | nindent 4 }}
+  ports:
+    - {name: client, port: 9092}
+    - {name: controller, port: 9093}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  labels: {{- include "tossi.labels" (list "kafka" .) | nindent 4 }}
+spec:
+  serviceName: kafka-nodes
+  replicas: 1
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "kafka" .) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tossi.labels" (list "kafka" .) | nindent 8 }}
+    spec:
+      containers:
+        - name: kafka
+          image: {{ .Values.images.kafka }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          env:
+            - {name: KAFKA_KRAFT_CLUSTER_ID, value: "dG9zc2ktY29yZS1rYWZrYQ"}   # base64url of 16 bytes ("tossi-core-kafka")
+            - {name: KAFKA_CFG_NODE_ID, value: "0"}
+            - {name: KAFKA_CFG_PROCESS_ROLES, value: "controller,broker"}
+            - {name: KAFKA_CFG_CONTROLLER_QUORUM_VOTERS, value: "0@localhost:9093"}
+            - {name: KAFKA_CFG_LISTENERS, value: "PLAINTEXT://:9092,CONTROLLER://:9093"}
+            - {name: KAFKA_CFG_ADVERTISED_LISTENERS, value: "PLAINTEXT://kafka:9092"}
+            - {name: KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP, value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"}
+            - {name: KAFKA_CFG_CONTROLLER_LISTENER_NAMES, value: "CONTROLLER"}
+            - {name: KAFKA_CFG_INTER_BROKER_LISTENER_NAME, value: "PLAINTEXT"}
+            - {name: KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE, value: "true"}
+            - {name: KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
+            - {name: KAFKA_HEAP_OPTS, value: "-Xmx512m -Xms512m"}
+          ports:
+            - {containerPort: 9092, name: client}
+            - {containerPort: 9093, name: controller}
+          readinessProbe: {tcpSocket: {port: 9092}, periodSeconds: 10, failureThreshold: 6}
+          livenessProbe: {tcpSocket: {port: 9093}, initialDelaySeconds: 30, periodSeconds: 20, failureThreshold: 6}
+          volumeMounts: [{name: data, mountPath: /bitnami/kafka}]
+      volumes:
+        - name: data
+          emptyDir: {}
+{{- end }}

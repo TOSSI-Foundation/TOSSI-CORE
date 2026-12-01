@@ -1,0 +1,145 @@
+{{/*
+SPDX-FileCopyrightText: 2026 TOSSI Foundation
+SPDX-License-Identifier: Apache-2.0
+
+The control-plane NFs: one ConfigMap, Service and Deployment each, from the table below. Every NF waits for what it
+needs (the NRF, MongoDB, Kafka), gets its certificate from the core CA, and runs its binary on its own config file
+as PID 1, so a pod stop reaches the NF itself (it deregisters from the NRF).
+*/}}
+{{- $kafka := ternary (list "kafka:9092") (list) .Values.kafka.enabled }}
+{{- $nfs := list
+  (dict "name" "nrf"  "port" 29510 "metrics" 8080 "deps" (list "mongodb:27017"))
+  (dict "name" "amf"  "port" 29518 "metrics" 9089 "deps" (concat (list "nrf:29510" "mongodb:27017") $kafka))
+  (dict "name" "smf"  "port" 29502 "metrics" 9089 "deps" (concat (list "nrf:29510" "mongodb:27017") $kafka))
+  (dict "name" "ausf" "port" 29509 "metrics" 8080 "deps" (list "nrf:29510"))
+  (dict "name" "udm"  "port" 29503 "metrics" 8080 "deps" (list "nrf:29510"))
+  (dict "name" "udr"  "port" 29504 "metrics" 8080 "deps" (list "nrf:29510" "mongodb:27017"))
+  (dict "name" "pcf"  "port" 29507 "metrics" 8080 "deps" (list "nrf:29510" "mongodb:27017"))
+  (dict "name" "nssf" "port" 29531 "metrics" 8080 "deps" (list "nrf:29510"))
+}}
+{{- if .Values.nwdaf.enabled }}
+{{- $nfs = append $nfs (dict "name" "nwdaf" "port" 29520 "metrics" 9089 "deps" (list "nrf:29510" "mongodb:27017")) }}
+{{- end }}
+{{- if .Values.lmf.enabled }}
+{{- $nfs = append $nfs (dict "name" "lmf" "port" 29572 "metrics" 0 "deps" (list "nrf:29510")) }}
+{{- end }}
+{{- range $nf := $nfs }}
+{{- $n := $nf.name }}
+{{- $cfg := include (printf "tossi.cfg.%s" $n) $ }}
+{{- $file := printf "%scfg.yaml" $n }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $n }}
+  labels: {{- include "tossi.labels" (list $n $) | nindent 4 }}
+data:
+  {{ $file }}: |
+    {{- $cfg | nindent 4 }}
+{{- if eq $n "smf" }}
+  uerouting.yaml: |
+    info: {version: 1.0.0, description: UE routing of the TOSSI Core SMF}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $n }}
+  labels: {{- include "tossi.labels" (list $n $) | nindent 4 }}
+spec:
+  selector: {{- include "tossi.selector" (list $n $) | nindent 4 }}
+{{- if and (eq $n "amf") $.Values.amf.n2_address }}
+  externalIPs: [{{ $.Values.amf.n2_address }}]
+{{- end }}
+  ports:
+    - {name: sbi, port: {{ $nf.port }}, targetPort: {{ $nf.port }}, protocol: TCP}
+{{- if $nf.metrics }}
+    - {name: metrics, port: {{ $nf.metrics }}, targetPort: {{ $nf.metrics }}, protocol: TCP}
+{{- end }}
+{{- if eq $n "amf" }}
+    - {name: ngap, port: 38412, targetPort: 38412, protocol: SCTP}
+    - {name: sctp-grpc, port: 9000, targetPort: 9000, protocol: TCP}
+{{- end }}
+{{- if eq $n "smf" }}
+    - {name: pfcp, port: 8805, targetPort: 8805, protocol: UDP}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $n }}
+  labels: {{- include "tossi.labels" (list $n $) | nindent 4 }}
+spec:
+  replicas: 1
+  # one NF instance in the NRF at a time: the old pod deregisters before the new one registers
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "tossi.selector" (list $n $) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tossi.labels" (list $n $) | nindent 8 }}
+      annotations:
+        checksum/config: {{ $cfg | sha256sum }}
+    spec:
+      enableServiceLinks: false
+      initContainers:
+        {{- include "tossi.waitFor" (list $ "wait-deps" $nf.deps) | nindent 8 }}
+        {{- include "tossi.certsInit" $ | nindent 8 }}
+        # the NF writes beside its config file (its TLS key log): a writable copy of the ConfigMap
+        - name: config
+          image: {{ $.Values.images.pod_init }}
+          imagePullPolicy: {{ $.Values.images.pull_policy }}
+          command: ["sh", "-c", "cp /config-in/* /etc/tossi/ && chmod 0666 /etc/tossi/*"]
+          volumeMounts:
+            - {name: config-in, mountPath: /config-in, readOnly: true}
+            - {name: config, mountPath: /etc/tossi}
+      containers:
+        - name: {{ $n }}
+          image: {{ index $.Values.images $n }}
+          imagePullPolicy: {{ $.Values.images.pull_policy }}
+{{- if eq $n "lmf" }}
+          # the image's entrypoint is the LMF
+          args: ["-cfg", "/etc/tossi/{{ $file }}"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+{{- else if eq $n "smf" }}
+          command: ["smf", "-cfg", "/etc/tossi/{{ $file }}", "-uerouting", "/etc/tossi/uerouting.yaml"]
+{{- else }}
+          command: ["{{ $n }}", "-cfg", "/etc/tossi/{{ $file }}"]
+{{- end }}
+          env:
+            - {name: GIN_MODE, value: release}
+            - {name: GOTRACEBACK, value: crash}
+            - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+{{- if eq $n "smf" }}
+            - {name: PFCP_PORT_UPF, value: "8805"}
+            - {name: GOGC, value: "200"}
+{{- end }}
+            {{- include "tossi.certsEnv" $ | nindent 12 }}
+          ports:
+            - {name: sbi, containerPort: {{ $nf.port }}}
+{{- if eq $n "amf" }}
+            - {name: ngap, containerPort: 38412, protocol: SCTP}
+{{- end }}
+{{- if eq $n "nwdaf" }}
+          # its own health endpoints on the metrics port: /readyz also needs the NRF registration
+          startupProbe: {tcpSocket: {port: 29520}, periodSeconds: 5, failureThreshold: 120}
+          readinessProbe: {httpGet: {path: /readyz, port: 9089}, periodSeconds: 10, failureThreshold: 3}
+          livenessProbe: {httpGet: {path: /healthz, port: 9089}, periodSeconds: 10, failureThreshold: 6}
+{{- else }}
+          {{- include "tossi.tcpProbes" $nf.port | nindent 10 }}
+{{- end }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/tossi}
+            {{- include "tossi.certsMounts" $ | nindent 12 }}
+      volumes:
+        - name: config-in
+          configMap: {name: {{ $n }}}
+        - name: config
+          emptyDir: {}
+        {{- include "tossi.certsVolumes" $n | nindent 8 }}
+{{- end }}

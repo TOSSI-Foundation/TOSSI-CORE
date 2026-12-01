@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# This server's side of the user plane, for the mode in vars/core.yml:
+#   af_packet / eUPF generic: two macvlans of upf.macvlan.parent (upf.macvlan.host_ifnames) hold the gateways
+#   af_xdp / eUPF native:     the UPF takes two whole NICs; the gateways go on upf.whole_nics.gateway_iface
+#   dpdk:                     SR-IOV VFs in the UPF; the gateways go on the PF (upf.whole_nics.gateway_iface)
+# then the UE pools routed to the UPF's N6 address, NAT out of the default-route interface and a TCP MSS clamp.
+# All of it lives in one systemd unit, so it comes back at every boot and goes away with `systemctl stop`.
+
+- name: What the host network is made of
+  ansible.builtin.set_fact:
+    un_dummy: "{{ tc_upf_kind == 'macvlan' and upf.macvlan.dummy | bool }}"
+    un_prefix: {access: "{{ tc_access_prefix }}", core: "{{ tc_core_prefix }}"}
+    un_dev: >-
+      {{ upf.macvlan.host_ifnames if tc_upf_kind == 'macvlan'
+         else {'access': upf.whole_nics.gateway_iface, 'core': upf.whole_nics.gateway_iface} }}
+    un_neighbours: >-
+      {{ [{'ip': upf.access.upf, 'mac': upf.eupf.macs.access, 'dev': upf.macvlan.host_ifnames.access},
+          {'ip': upf.core.upf, 'mac': upf.eupf.macs.core, 'dev': upf.macvlan.host_ifnames.core}]
+         if (upf.type == 'eupf' and tc_upf_kind == 'macvlan') else [] }}
+    un_rules: []
+
+- name: The firewall rules for each UE pool (tagged tossi-core)
+  ansible.builtin.set_fact:
+    un_rules: >-
+      {{ un_rules
+         + ([{'table': '-t nat', 'rule': 'POSTROUTING -s ' ~ item ~ ' -o ' ~ tc_wan ~ ' -m comment --comment tossi-core -j MASQUERADE'}] if upf.nat | bool else [])
+         + [{'table': '-t filter', 'rule': 'FORWARD -s ' ~ item ~ ' -m comment --comment tossi-core -j ACCEPT'},
+            {'table': '-t filter', 'rule': 'FORWARD -d ' ~ item ~ ' -m comment --comment tossi-core -j ACCEPT'},
+            {'table': '-t mangle', 'rule': 'PREROUTING -s ' ~ item ~ ' -p tcp --tcp-flags SYN,RST SYN -m comment --comment tossi-core -j TCPMSS --set-mss ' ~ upf.mss},
+            {'table': '-t mangle', 'rule': 'POSTROUTING -d ' ~ item ~ ' -p tcp --tcp-flags SYN,RST SYN -m comment --comment tossi-core -j TCPMSS --set-mss ' ~ upf.mss}] }}
+  loop: "{{ tc_ue_pools }}"
+
+- name: The gateway subnets are not routed elsewhere already
+  ansible.builtin.command: "ip -4 route show {{ item }}"
+  loop: ["{{ upf.access.subnet }}", "{{ upf.core.subnet }}"]
+  register: un_routes
+  changed_when: false
+
+- name: No foreign route to the UPF subnets
+  ansible.builtin.assert:
+    that: >-
+      un_routes.results | map(attribute='stdout') | reject('equalto', '')
+      | reject('search', ' dev (' ~ upf.macvlan.host_ifnames.access ~ '|' ~ upf.macvlan.host_ifnames.core ~ '|' ~ (upf.whole_nics.gateway_iface or 'none') ~ ') ') | list | length == 0
+    fail_msg: "a route to {{ upf.access.subnet }} / {{ upf.core.subnet }} already exists here: pick free subnets"
+    quiet: true
+
+- name: Folder for the unit's rendered copy
+  ansible.builtin.file: {path: /etc/tossi-core, state: directory, mode: "0755"}
+  become: true
+
+- name: The host network unit, rendered
+  ansible.builtin.template:
+    src: tossi-core-upf-net.service.j2
+    dest: /etc/tossi-core/tossi-core-upf-net.service
+    mode: "0644"
+  become: true
+  register: un_unit
+
+# a changed unit (another mode, other subnets): the old one takes its own interfaces, routes and rules away first
+- name: Stop the previous host network
+  ansible.builtin.systemd: {name: tossi-core-upf-net.service, state: stopped}
+  become: true
+  failed_when: false
+  when: un_unit.changed
+
+- name: Install the unit
+  ansible.builtin.copy:
+    src: /etc/tossi-core/tossi-core-upf-net.service
+    dest: /etc/systemd/system/tossi-core-upf-net.service
+    remote_src: true
+    mode: "0644"
+  become: true
+
+- name: Start it, and at every boot
+  ansible.builtin.systemd:
+    name: tossi-core-upf-net.service
+    daemon_reload: "{{ un_unit.changed }}"
+    enabled: true
+    state: started
+  become: true
+
+- name: The gateways answer here
+  ansible.builtin.command: "ip -4 -o addr show"
+  register: un_addrs
+  changed_when: false
+  failed_when: >-
+    (upf.access.gateway ~ '/') not in un_addrs.stdout or (upf.core.gateway ~ '/') not in un_addrs.stdout

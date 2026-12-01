@@ -1,0 +1,76 @@
+{{/*
+SPDX-FileCopyrightText: 2026 TOSSI Foundation
+SPDX-License-Identifier: Apache-2.0
+
+The config store (component webui): every NF reads its PLMN, slices, DNNs and UPFs from it over /nfconfig (5001),
+and it writes the subscribers into MongoDB, where the UDR reads them. Its REST API (5000) is what deploy/roles/provision
+writes through. One instance, inside the cluster only: no console, no agents.
+*/}}
+{{- $mongo := include "tossi.mongoUri" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: webui
+  labels: {{- include "tossi.labels" (list "webui" .) | nindent 4 }}
+data:
+  webuicfg.yaml: |
+    info: {version: 1.0.0, description: TOSSI Core config store}
+    configuration:
+      mongodb:
+        name: tossi
+        url: {{ $mongo | quote }}
+        authKeysDbName: authentication
+        authUrl: {{ $mongo | quote }}
+        webuiDbName: tossi_store
+        webuiDbUrl: {{ $mongo | quote }}
+      spec-compliant-sdf: false
+      enableAuthentication: {{ .Values.store.authentication }}
+    logger:
+      WEBUI: {debugLevel: {{ .Values.log_level }}, ReportCaller: false}
+      Util: {debugLevel: {{ .Values.log_level }}, ReportCaller: false}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webui
+  labels: {{- include "tossi.labels" (list "webui" .) | nindent 4 }}
+spec:
+  selector: {{- include "tossi.selector" (list "webui" .) | nindent 4 }}
+  ports:
+    - {name: api, port: 5000, targetPort: 5000}
+    - {name: nfconfig, port: 5001, targetPort: 5001}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webui
+  labels: {{- include "tossi.labels" (list "webui" .) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "webui" .) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tossi.labels" (list "webui" .) | nindent 8 }}
+      annotations:
+        checksum/config: {{ .Values.store | toJson | sha256sum }}
+    spec:
+      initContainers:
+        {{- include "tossi.waitFor" (list . "wait-mongodb" (list "mongodb:27017")) | nindent 8 }}
+      containers:
+        - name: webui
+          image: {{ .Values.images.webui }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          # the image's own entrypoint: webconsole -cfg /config/webuicfg.yaml
+          env:
+            - {name: GIN_MODE, value: release}
+          ports:
+            - {containerPort: 5000, name: api}
+            - {containerPort: 5001, name: nfconfig}
+          {{- include "tossi.tcpProbes" 5001 | nindent 10 }}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: webui}

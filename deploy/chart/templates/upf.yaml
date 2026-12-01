@@ -1,0 +1,289 @@
+{{/*
+SPDX-FileCopyrightText: 2026 TOSSI Foundation
+SPDX-License-Identifier: Apache-2.0
+
+The user plane: the BESS UPF (modes af_packet, af_xdp, dpdk) or the eUPF (XDP, attach generic or native). Either one
+gets two extra interfaces, access (N3, towards the gNBs) and core (N6, towards the data network), whose gateways are
+on the host (deploy/roles/upf-net). The SMF finds the UPF by the headless Service "upf": its DNS answer is the UPF
+pod's own address, which is also the UPF's PFCP node id.
+*/}}
+{{- $u := .Values.upf }}
+{{- $bess := eq $u.type "bess" }}
+{{- $mode := ternary $u.bess.mode (printf "eupf-%s" $u.eupf.attach) $bess }}
+{{- $whole := or (and $bess (eq $mode "af_xdp")) (and (not $bess) (eq $u.eupf.attach "native")) }}
+{{- $sriov := and $bess (eq $mode "dpdk") }}
+{{- if not (has $u.type (list "bess" "eupf")) }}{{ fail "upf.type is bess or eupf" }}{{ end }}
+{{- if and $bess (not (has $u.bess.mode (list "af_packet" "af_xdp" "dpdk"))) }}{{ fail "upf.bess.mode is af_packet, af_xdp or dpdk" }}{{ end }}
+{{- if and (not $bess) (not (has $u.eupf.attach (list "generic" "native"))) }}{{ fail "upf.eupf.attach is generic or native" }}{{ end }}
+{{- $pools := list }}{{ range .Values.network.dnns }}{{ $pools = append $pools .ue_pool }}{{ end }}
+{{- $dnnNames := list }}{{ range .Values.network.dnns }}{{ $dnnNames = append $dnnNames .name }}{{ end }}
+{{- $accessIp := $u.access.address | splitList "/" | first }}
+{{- range $side := list "access" "core" }}
+---
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: upf-{{ $side }}
+  labels: {{- include "tossi.labels" (list "upf" $) | nindent 4 }}
+{{- if $sriov }}
+  annotations:
+    k8s.v1.cni.cncf.io/resourceName: {{ $u.bess.dpdk.resource }}
+{{- end }}
+spec:
+{{- if $sriov }}
+  config: '{"cniVersion": "0.3.1", "type": "sriov", "ipam": {"type": "static"}, "capabilities": {"mac": true, "ips": true}}'
+{{- else if $whole }}
+  config: '{"cniVersion": "0.3.1", "type": "host-device", "device": "{{ required (printf "upf.nics.%s: the whole NIC for %s" $side $side) (index $u.nics $side) }}", "ipam": {"type": "static"}, "capabilities": {"mac": true, "ips": true}}'
+{{- else }}
+  config: '{"cniVersion": "0.3.1", "type": "macvlan", "master": "{{ required "upf.macvlan_parent: the host NIC for the macvlans" $u.macvlan_parent }}", "mode": "bridge", "ipam": {"type": "static"}, "capabilities": {"mac": true, "ips": true}}'
+{{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: upf
+  labels: {{- include "tossi.labels" (list "upf" .) | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {tossi.org/user-plane: "true", app.kubernetes.io/instance: {{ .Release.Name }}}
+  ports:
+    - {name: pfcp, port: 8805, targetPort: 8805, protocol: UDP}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: upf-http
+  labels: {{- include "tossi.labels" (list "upf" .) | nindent 4 }}
+spec:
+  selector: {tossi.org/user-plane: "true", app.kubernetes.io/instance: {{ .Release.Name }}}
+  ports:
+    - {name: api, port: 8080, targetPort: 8080, protocol: TCP}
+{{- if $bess }}
+    - {name: bess-web, port: 8000, targetPort: 8000, protocol: TCP}
+{{- end }}
+{{- $nets := list
+  (dict "name" "upf-access" "interface" "access" "ips" (list $u.access.address))
+  (dict "name" "upf-core" "interface" "core" "ips" (list $u.core.address)) }}
+{{- if not $bess }}
+{{- if not $whole }}
+{{- $nets = list
+  (dict "name" "upf-access" "interface" "access" "ips" (list $u.access.address) "mac" $u.eupf.macs.access)
+  (dict "name" "upf-core" "interface" "core" "ips" (list $u.core.address) "mac" $u.eupf.macs.core) }}
+{{- end }}
+{{- end }}
+{{- if $bess }}
+{{- $p := .Values.network.plmn }}
+{{- $s := .Values.network.slice }}
+{{- $conf := dict
+  "mode" $mode
+  "workers" (int $u.bess.workers)
+  "hwcksum" $u.bess.hwcksum
+  "gtppsc" true
+  "ddp" false
+  "log_level" .Values.log_level
+  "measure_upf" true
+  "measure_flow" true
+  "max_sessions" (int $u.bess.max_sessions)
+  "access" (dict "ifname" "access")
+  "core" (dict "ifname" "core")
+  "enable_notify_bess" true
+  "notify_sockaddr" "/pod-share/notifycp"
+  "cpiface" (dict "hostname" "upf" "http_port" "8080" "enable_ue_ip_alloc" true "ue_ip_pool" (first $pools))
+  "slice_rate_limit_config" (dict "n6_bps" (int64 $u.bess.slice_rate_bps) "n6_burst_bytes" 12500000 "n3_bps" (int64 $u.bess.slice_rate_bps) "n3_burst_bytes" 12500000)
+  "qci_qos_config" (list (dict "qci" 0 "cbs" 50000 "ebs" 50000 "pbs" 50000 "burst_duration_ms" 10 "priority" 7))
+  "table_sizes" (dict "pdrLookup" 50000 "appQERLookup" 200000 "sessionQERLookup" 100000 "farLookup" 150000 "flowMeasure" 200000)
+  "nrf" (dict "enable" true "uri" (include "tossi.nrfUri" .) "ca_cert" "/etc/upf/nrf-ca/ca.crt" "plmns" (list (dict "mcc" $p.mcc "mnc" $p.mnc)) "slices" (list (dict "sst" (int $s.sst) "sd" $s.sd "dnns" $dnnNames)))
+  "nupf_ee" (dict "enable" .Values.nwdaf.upf_events "api_root" "http://upf-http:8080" "ca_cert" "/etc/upf/nrf-ca/ca.crt")
+}}
+{{- $resEnv := $u.bess.dpdk.resource | upper | replace "." "_" | replace "/" "_" | replace "-" "_" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: upf
+  labels: {{- include "tossi.labels" (list "upf" .) | nindent 4 }}
+data:
+  upf.jsonc: {{ toJson $conf | quote }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: upf
+  labels: {{- include "tossi.labels" (list "upf" .) | nindent 4 }}
+spec:
+  replicas: 1
+  serviceName: upf
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "upf" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tossi.labels" (list "upf" .) | nindent 8 }}
+        tossi.org/user-plane: "true"
+      annotations:
+        checksum/config: {{ list $conf $u | toJson | sha256sum }}
+        k8s.v1.cni.cncf.io/networks: {{ toJson $nets | quote }}
+    spec:
+      shareProcessNamespace: true
+      enableServiceLinks: false
+      initContainers:
+        # the pod's routes: the gNBs through the access gateway, the data network through the core gateway (the pod's
+        # own traffic, PFCP with the SMF, keeps the cluster network's default route, which has the lower metric)
+        - name: routes
+          image: {{ .Values.images.upf_bess }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          command: ["sh", "-xec"]
+          args:
+            - |
+              ip route replace {{ $u.ran_subnet }} via {{ $u.access.gateway }}
+              ip route replace default via {{ $u.core.gateway }} metric 110
+              iptables -I OUTPUT -p icmp --icmp-type port-unreachable -j DROP
+          securityContext: {capabilities: {add: [NET_ADMIN]}}
+      containers:
+        - name: bessd
+          image: {{ .Values.images.upf_bess }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          securityContext:
+            privileged: true
+            capabilities: {add: [IPC_LOCK, SYS_NICE]}
+          stdin: true
+          tty: true
+          command: ["sh", "-ec"]
+          args:
+            - |
+{{- if $sriov }}
+              allow=""
+              for dev in $(echo "${PCIDEVICE_{{ $resEnv }}:-}" | tr ',' ' '); do allow="${allow:+$allow,}$dev"; done
+              exec bessd -f --grpc_url=0.0.0.0:10514 ${allow:+--allow=$allow}
+{{- else }}
+              # {{ $mode }}: no hugepages (-m 0), virtual addresses for the packet buffers
+              exec bessd -m 0 --iova=va -f --grpc_url=0.0.0.0:10514
+{{- end }}
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - |
+                    until bessctl run /opt/bess/bessctl/conf/up4; do
+                      bessctl daemon reset >/dev/null 2>&1 || true
+                      sleep 2
+                    done
+          livenessProbe: {tcpSocket: {port: 10514}, initialDelaySeconds: 15, periodSeconds: 20}
+          env:
+            - {name: CONF_FILE, value: /etc/bess/conf/upf.jsonc}
+{{- if $sriov }}
+          resources:
+            requests: {hugepages-1Gi: {{ $u.bess.dpdk.hugepages }}, {{ $u.bess.dpdk.resource }}: 2, memory: 1Gi}
+            limits: {hugepages-1Gi: {{ $u.bess.dpdk.hugepages }}, {{ $u.bess.dpdk.resource }}: 2, memory: 1Gi}
+{{- end }}
+          volumeMounts:
+            - {name: shared, mountPath: /pod-share}
+            - {name: config, mountPath: /etc/bess/conf}
+{{- if $sriov }}
+            - {name: hugepages, mountPath: /dev/hugepages}
+{{- end }}
+        - name: routectl
+          image: {{ .Values.images.upf_bess }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          env: [{name: PYTHONUNBUFFERED, value: "1"}]
+          command: ["/opt/bess/bessctl/conf/route_control.py"]
+          args: ["-i", "access", "core"]
+        - name: web
+          image: {{ .Values.images.upf_bess }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          command: ["bessctl", "http", "0.0.0.0", "8000"]
+        - name: pfcp-agent
+          image: {{ .Values.images.upf_pfcp }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          command: ["pfcpiface"]
+          args: ["-config", "/tmp/conf/upf.jsonc"]
+          volumeMounts:
+            - {name: shared, mountPath: /pod-share}
+            - {name: config, mountPath: /tmp/conf}
+            - {name: core-ca, mountPath: /etc/upf/nrf-ca, readOnly: true}
+        # keeps the gateways in the pod's neighbour table, which route_control turns into BESS routes. Whole NICs
+        # (af_xdp): BESS reads every frame, the gateways' ARP replies too, so their MAC is pinned instead
+        - name: gateways
+          image: {{ .Values.images.pod_init }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              while true; do
+{{- if and $whole $u.gateway_mac }}
+                arp -i access -s {{ $u.access.gateway }} {{ $u.gateway_mac }}
+                arp -i core -s {{ $u.core.gateway }} {{ $u.gateway_mac }}
+{{- end }}
+                ping -c 2 -W 1 {{ $u.access.gateway }} >/dev/null
+                ping -c 2 -W 1 {{ $u.core.gateway }} >/dev/null
+                sleep 10
+              done
+          securityContext: {capabilities: {add: [NET_ADMIN, NET_RAW]}}
+          resources: {requests: {cpu: 20m, memory: 16Mi}, limits: {cpu: 100m, memory: 64Mi}}
+      volumes:
+        - {name: config, configMap: {name: upf, defaultMode: 0755}}
+        - {name: shared, emptyDir: {}}
+        - {name: core-ca, secret: {secretName: core-ca, items: [{key: ca.crt, path: ca.crt}]}}
+{{- if $sriov }}
+        - {name: hugepages, emptyDir: {medium: HugePages}}
+{{- end }}
+{{- else }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eupf
+  labels: {{- include "tossi.labels" (list "eupf" .) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # the same N3/N6 addresses (and, native, the same NICs): one pod at a time
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "eupf" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tossi.labels" (list "eupf" .) | nindent 8 }}
+        tossi.org/user-plane: "true"
+      annotations:
+        checksum/config: {{ list $u $pools | toJson | sha256sum }}
+        k8s.v1.cni.cncf.io/networks: {{ toJson $nets | quote }}
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: eupf
+          image: {{ .Values.images.eupf }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          securityContext: {privileged: true}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              mount | grep -q ' /sys/fs/bpf ' || mount -t bpf bpffs /sys/fs/bpf
+              mount | grep -q ' /sys/kernel/debug ' || mount -t debugfs debugfs /sys/kernel/debug
+              pod_ip=$(ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1 | head -1)
+              # what XDP passes up (a gateway not yet resolved) is forwarded by this pod's kernel
+              echo 1 > /proc/sys/net/ipv4/ip_forward
+              for i in all access core; do echo 2 > /proc/sys/net/ipv4/conf/$i/rp_filter; done
+              # the gNBs through the access gateway; the phones' traffic (source in a UE pool) out of the core
+              # gateway in its own table, so PFCP with the SMF stays on the cluster network
+              ip route replace {{ $u.ran_subnet }} via {{ $u.access.gateway }} dev access
+              ip route replace default via {{ $u.core.gateway }} dev core table 100
+{{- range $pools }}
+              ip rule list | grep -q "from {{ . }} lookup 100" || ip rule add from {{ . }} lookup 100 priority 100
+{{- end }}
+              export TOSSI_LOG_COLOR=always
+              exec /app/bin/eupf --iface access --iface core --attach {{ $u.eupf.attach }} \
+                --paddr :8805 --nodeid "$pod_ip" --n3addr {{ $accessIp }} --loglvl {{ .Values.log_level }} \
+                --hbretries 4294967295 --hbinterval 60 --ftup --teidpool 65535
+          ports:
+            - {name: pfcp, containerPort: 8805, protocol: UDP}
+            - {name: api, containerPort: 8080}
+          readinessProbe: {tcpSocket: {port: 8080}, periodSeconds: 10}
+          resources: {requests: {cpu: 200m, memory: 128Mi}, limits: {cpu: "1", memory: 512Mi}}
+          volumeMounts: [{name: sys, mountPath: /sys}]
+      volumes:
+        - {name: sys, hostPath: {path: /sys}}
+{{- end }}

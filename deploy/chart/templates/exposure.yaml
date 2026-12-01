@@ -1,0 +1,295 @@
+{{/*
+SPDX-FileCopyrightText: 2026 TOSSI Foundation
+SPDX-License-Identifier: Apache-2.0
+
+The NFs beside the core proper: NEF (exposure to AFs, the sensing API relayed to the SenF), SenF (sensing, Ns over
+SCTP from the gNBs) and MCX (mission-critical push-to-talk, data and video, with its sign-in server).
+*/}}
+{{- $p := .Values.network.plmn }}
+{{- if .Values.nef.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nef
+  labels: {{- include "tossi.labels" (list "nef" .) | nindent 4 }}
+data:
+  nefcfg.yaml: |
+    info: {version: 1.0.1, description: TOSSI Core NEF}
+    configuration:
+      sbi:
+        scheme: https
+        registerIPv4: nef
+        bindingIPv4: 0.0.0.0
+        port: 29505
+        tls: {pem: ./cert/tls.crt, key: ./cert/tls.key}
+      nrfUri: {{ include "tossi.nrfUri" . }}
+      nrfCertPem: ./cert/ca.crt
+      # the NRF accepts 3GPP service names only: the NEF's own OAM and callback groups are left out
+      serviceList:
+        - {serviceName: nnef-pfdmanagement}
+        - {serviceName: 3gpp-traffic-influence}
+        - {serviceName: 3gpp-as-session-with-qos}
+        - {serviceName: 3gpp-cp-parameter-provisioning}
+        - {serviceName: 3gpp-monitoring-event}
+        - {serviceName: 3gpp-bdt}
+        - {serviceName: 3gpp-sensing}
+    logger: {enable: true, level: {{ .Values.log_level }}, reportCaller: false}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nef
+  labels: {{- include "tossi.labels" (list "nef" .) | nindent 4 }}
+spec:
+  selector: {{- include "tossi.selector" (list "nef" .) | nindent 4 }}
+  ports:
+    - {name: sbi, port: 29505, targetPort: 29505, protocol: TCP}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nef
+  labels: {{- include "tossi.labels" (list "nef" .) | nindent 4 }}
+spec:
+  replicas: 1              # it keeps every AF's state in memory
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "nef" .) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tossi.labels" (list "nef" .) | nindent 8 }}
+    spec:
+      enableServiceLinks: false
+      initContainers:
+        {{- include "tossi.waitFor" (list . "wait-deps" (list "nrf:29510")) | nindent 8 }}
+      containers:
+        - name: nef
+          image: {{ .Values.images.nef }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          command: ["/sbin/tini", "--", "./nef"]
+          args: ["-c", "./config/nefcfg.yaml"]
+          env:
+            - {name: GIN_MODE, value: release}
+            - {name: SSL_CERT_FILE, value: /tossi/cert/ca.crt}
+          ports: [{name: sbi, containerPort: 29505}]
+          {{- include "tossi.tcpProbes" 29505 | nindent 10 }}
+          volumeMounts:
+            - {name: config, mountPath: /tossi/config/nefcfg.yaml, subPath: nefcfg.yaml}
+            - {name: tls, mountPath: /tossi/cert/tls.crt, subPath: tls.crt}
+            - {name: tls, mountPath: /tossi/cert/tls.key, subPath: tls.key}
+            - {name: ca, mountPath: /tossi/cert/ca.crt, subPath: ca.crt}
+      volumes:
+        - {name: config, configMap: {name: nef}}
+        - {name: tls, secret: {secretName: nef-tls}}
+        - {name: ca, secret: {secretName: core-ca, items: [{key: ca.crt, path: ca.crt}]}}
+{{- end }}
+{{- if .Values.senf.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: senf
+  labels: {{- include "tossi.labels" (list "senf" .) | nindent 4 }}
+data:
+  senfcfg.yaml: |
+    nfInstanceId: {{ .Values.senf.nf_instance_id | quote }}
+    sbi:
+      scheme: https
+      bindAddress: 0.0.0.0
+      port: 29545
+      registerAddress: senf
+      tlsCert: /etc/senf/tls/tls.crt
+      tlsKey: /etc/senf/tls/tls.key
+      caBundle: /etc/senf/ca/ca.crt
+    nrf:
+      register: true
+      uri: {{ include "tossi.nrfUri" . }}
+      heartbeatSeconds: 10
+      plmnList: [{mcc: {{ $p.mcc | quote }}, mnc: {{ $p.mnc | quote }}}]
+      {{- with .Values.senf.service_area }}
+      serviceArea: {{ toJson . }}
+      {{- end }}
+    sensing: {confidencePercent: 68, measurementIntervalMs: 1024, oneTimeRounds: 5}
+    authorization:
+      suggestOnReject: true
+      geoidUndulation: 0
+      afs: {{ toJson .Values.senf.afs }}
+    source:
+      type: ns
+      ns: {bindAddress: 0.0.0.0, port: 38500, ppid: 0, senfName: tossi-senf}
+    logging: {level: {{ .Values.log_level }}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: senf
+  labels: {{- include "tossi.labels" (list "senf" .) | nindent 4 }}
+spec:
+  selector: {{- include "tossi.selector" (list "senf" .) | nindent 4 }}
+  ports:
+    - {name: sbi, port: 29545, targetPort: 29545, protocol: TCP}
+    - {name: metrics, port: 9089, targetPort: 9089, protocol: TCP}
+---
+# Ns from the gNBs: at the AMF's N2 address when it has one
+apiVersion: v1
+kind: Service
+metadata:
+  name: senf-ns
+  labels: {{- include "tossi.labels" (list "senf" .) | nindent 4 }}
+spec:
+  selector: {{- include "tossi.selector" (list "senf" .) | nindent 4 }}
+{{- with .Values.amf.n2_address }}
+  externalIPs: [{{ . }}]
+{{- end }}
+  ports:
+    - {name: ns, port: 38500, targetPort: 38500, protocol: SCTP}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: senf
+  labels: {{- include "tossi.labels" (list "senf" .) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "senf" .) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tossi.labels" (list "senf" .) | nindent 8 }}
+      annotations:
+        checksum/config: {{ .Values.senf | toJson | sha256sum }}
+    spec:
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532}
+      initContainers:
+        {{- include "tossi.waitFor" (list . "wait-deps" (list "nrf:29510")) | nindent 8 }}
+      containers:
+        - name: senf
+          image: {{ .Values.images.senf }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          args: ["-config", "/etc/senf/senfcfg.yaml"]
+          ports:
+            - {name: sbi, containerPort: 29545}
+            - {name: metrics, containerPort: 9089}
+            - {name: ns, containerPort: 38500, protocol: SCTP}
+          readinessProbe: {tcpSocket: {port: 29545}, periodSeconds: 5}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {memory: 256Mi}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/senf/senfcfg.yaml, subPath: senfcfg.yaml, readOnly: true}
+            - {name: tls, mountPath: /etc/senf/tls, readOnly: true}
+            - {name: ca, mountPath: /etc/senf/ca, readOnly: true}
+      volumes:
+        - {name: config, configMap: {name: senf}}
+        - {name: tls, secret: {secretName: senf-tls}}
+        - {name: ca, secret: {secretName: core-ca, items: [{key: ca.crt, path: ca.crt}]}}
+{{- end }}
+{{- if .Values.mcx.enabled }}
+{{- $m := .Values.mcx }}
+{{- $domain := printf "ims.mnc%03d.mcc%s.3gppnetwork.org" (int $p.mnc) $p.mcc }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcx
+  labels: {{- include "tossi.labels" (list "mcx" .) | nindent 4 }}
+data:
+  mcxcfg.yaml: |
+    configuration:
+      domain: {{ $domain }}
+      address: {{ required "mcx.address: the address phones reach MCX at" $m.address }}
+      sip:
+        transport: udp
+        bind: 0.0.0.0
+        port: 5070
+        trusted: [{{ $m.address | quote }}]
+      psi: {mcptt: mcptt, mcdata: mcdata, mcvideo: mcvideo}
+      media: {bind: 0.0.0.0, portMin: {{ index $m.media_ports 0 }}, portMax: {{ index $m.media_ports 1 }}}
+      n5:
+        pcf: https://{{ include "tossi.fqdn" (list "pcf" .) }}:29507
+        ca: /etc/mcx-core-ca/ca.crt
+        notifListen: 0.0.0.0:7778
+        notifUri: http://{{ $m.address }}:7778/mcx-n5
+      groupsFile: /var/lib/tossi-mcx/groups.yaml
+      groups: []
+      clientAccess:
+        bind: 0.0.0.0
+        port: 5071
+        certFile: /var/lib/tossi-mcx/certs/server.pem
+        keyFile: /var/lib/tossi-mcx/certs/server.key
+        flowTimer: 120s
+        maxBindings: {{ $m.max_bindings }}
+      idms:
+        listen: 0.0.0.0:8443
+        issuer: https://{{ $m.address }}:8443/idms
+        audience: tossi-mcx
+        signingKeyFile: /var/lib/tossi-mcx/certs/idms-signing.key
+        usersFile: /var/lib/tossi-mcx/users.yaml
+        tokenLifetime: 1h
+        clients:
+          - {clientId: tossi-mcx-android, redirectUri: "org.tossi.mcx:/oauth2redirect"}
+      mcdata:
+        maxSdsBytes: 8192
+        queuePerUser: 200
+        messageTtl: 24h
+        filesDir: /var/lib/tossi-mcx/files
+        maxFileBytes: 52428800
+        filesQuota: 2147483648
+        fileTtl: 168h
+    logger: {level: {{ .Values.log_level }}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcx
+  labels: {{- include "tossi.labels" (list "mcx" .) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # host ports: the old pod lets go before the new one binds
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "mcx" .) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tossi.labels" (list "mcx" .) | nindent 8 }}
+      annotations:
+        checksum/config: {{ list $m $domain | toJson | sha256sum }}
+    spec:
+      # SIP, sign-in and media on the node's own address (phones reach it over N6); the core by Service name
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- with $m.node }}
+      nodeSelector: {kubernetes.io/hostname: {{ . }}}
+      {{- end }}
+      securityContext: {runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true}
+      initContainers:
+        # its TLS material once; an existing CA is kept (installed apps pin it)
+        - name: certs
+          image: {{ .Values.images.mcx }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          command: ["/usr/local/bin/mcx-certs", "-out", "/var/lib/tossi-mcx/certs", "-keep", "-host", "{{ $m.address }},127.0.0.1"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: data, mountPath: /var/lib/tossi-mcx}]
+      containers:
+        - name: mcx
+          image: {{ .Values.images.mcx }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          args: ["-cfg", "/etc/mcx/mcxcfg.yaml"]
+          ports:
+            - {name: sip-ims, containerPort: 5070, protocol: UDP}
+            - {name: sip-tls, containerPort: 5071, protocol: TCP}
+            - {name: idms, containerPort: 8443, protocol: TCP}
+            - {name: n5-notify, containerPort: 7778, protocol: TCP}
+          readinessProbe: {tcpSocket: {port: 8443}, periodSeconds: 5}
+          livenessProbe: {tcpSocket: {port: 5071}, initialDelaySeconds: 20, periodSeconds: 20}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 64Mi}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/mcx, readOnly: true}
+            - {name: ca, mountPath: /etc/mcx-core-ca, readOnly: true}
+            - {name: data, mountPath: /var/lib/tossi-mcx}
+      volumes:
+        - {name: config, configMap: {name: mcx}}
+        - {name: ca, secret: {secretName: core-ca, items: [{key: ca.crt, path: ca.crt}]}}
+        - {name: data, hostPath: {path: {{ $m.data_dir }}, type: Directory}}
+{{- end }}

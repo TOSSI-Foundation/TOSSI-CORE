@@ -1,0 +1,192 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# The chart (deploy/chart) with values from vars/core.yml: helm upgrade --install, then wait until every pod is
+# ready. A deploy whose values and chart are the same as the running release changes nothing.
+
+- name: Work folder on the server
+  ansible.builtin.file: {path: /var/lib/tossi-core/deploy, state: directory, mode: "0700"}
+  become: true
+
+- name: The chart on the server
+  ansible.builtin.copy:
+    src: "{{ deploy_dir }}/chart/"
+    dest: /var/lib/tossi-core/deploy/chart/
+    mode: preserve
+  become: true
+
+- name: The chart's files, for its digest
+  ansible.builtin.find:
+    paths: "{{ deploy_dir }}/chart"
+    recurse: true
+    get_checksum: true
+  delegate_to: localhost
+  become: false
+  register: co_chart
+
+- name: The values the chart gets
+  ansible.builtin.set_fact:
+    co_values:
+      images: "{{ images }}"
+      log_level: "{{ log_level }}"
+      network:
+        plmn: {mcc: "{{ network.plmn.mcc | string }}", mnc: "{{ network.plmn.mnc | string }}"}
+        tac: "{{ network.tac | int }}"
+        slice: {name: "{{ network.slice.name }}", sst: "{{ network.slice.sst | int }}", sd: "{{ network.slice.sd | string }}"}
+        network_name: "{{ network.network_name }}"
+        dns: "{{ network.dns }}"
+        mtu: "{{ network.mtu | int }}"
+        dnns: "{{ network.dnns | map('dict2items') | map('selectattr', 'key', 'in', ['name', 'ue_pool']) | map('items2dict') | list }}"
+      amf:
+        n2_address: "{{ tc_n2_address }}"
+        amf_id: "{{ amf.amf_id | string }}"
+        ims_voice: "{{ amf.ims_voice | bool }}"
+        smsf_uri: "{{ amf.smsf_uri }}"
+        ciphering: "{{ amf.ciphering }}"
+        integrity: "{{ amf.integrity }}"
+      smf: "{{ smf }}"
+      udm: "{{ udm }}"
+      nf_load_report: "{{ nf_load_report | bool }}"
+      store: {authentication: "{{ store.authentication | bool }}"}
+      mongodb: "{{ mongodb }}"
+      kafka: {enabled: "{{ kafka.enabled | bool }}"}
+      nwdaf: "{{ nwdaf }}"
+      lmf: "{{ lmf | combine({'nf_instance_id': ('tossi-lmf-' ~ tc_ns) | to_uuid}) }}"
+      nef: {enabled: "{{ nef.enabled | bool }}"}
+      senf: "{{ senf | combine({'nf_instance_id': ('tossi-senf-' ~ tc_ns) | to_uuid}) }}"
+      mcx:
+        enabled: "{{ mcx.enabled | bool }}"
+        address: "{{ tc_mcx_address }}"
+        node: ""
+        data_dir: "{{ mcx.data_dir }}"
+        media_ports: "{{ mcx.media_ports }}"
+        max_bindings: "{{ mcx.max_bindings | int }}"
+      upf:
+        type: "{{ upf.type }}"
+        ran_subnet: "{{ upf.ran_subnet }}"
+        access: {gateway: "{{ upf.access.gateway }}", address: "{{ upf.access.upf }}/{{ tc_access_prefix }}"}
+        core: {gateway: "{{ upf.core.gateway }}", address: "{{ upf.core.upf }}/{{ tc_core_prefix }}"}
+        macvlan_parent: "{{ tc_parent }}"
+        nics: {access: "{{ upf.whole_nics.access }}", core: "{{ upf.whole_nics.core }}"}
+        gateway_mac: >-
+          {{ (hostvars[inventory_hostname]['ansible_' ~ (upf.whole_nics.gateway_iface | replace('-', '_'))].macaddress | default(''))
+             if (tc_upf_kind == 'whole' and upf.whole_nics.gateway_iface) else '' }}
+        bess:
+          mode: "{{ upf.bess.mode }}"
+          workers: "{{ upf.bess.workers | int }}"
+          hwcksum: "{{ upf.bess.hwcksum | bool }}"
+          max_sessions: "{{ upf.bess.max_sessions | int }}"
+          slice_rate_bps: "{{ upf.bess.slice_rate_bps | int }}"
+          dpdk: {resource: "{{ upf.bess.dpdk.resource }}", hugepages: "{{ upf.bess.dpdk.hugepages }}"}
+        eupf: "{{ upf.eupf }}"
+      chart_digest: "{{ co_chart.files | sort(attribute='path') | map(attribute='checksum') | join(',') | hash('sha1') }}"
+
+- name: Write the values
+  ansible.builtin.copy:
+    content: "{{ co_values | to_nice_yaml(indent=2, width=200) }}"
+    dest: /var/lib/tossi-core/deploy/values.yaml
+    mode: "0600"
+  become: true
+
+- name: The namespace
+  ansible.builtin.shell: >-
+    {{ tc_kubectl }} create namespace {{ tc_ns }} --dry-run=client -o yaml | {{ tc_kubectl }} apply -f -
+  become: "{{ k8s.become }}"
+  register: co_ns
+  changed_when: "'created' in co_ns.stdout"
+
+# --- the data folders on the host -------------------------------------------------------------------------------------
+- name: MongoDB's data folder
+  ansible.builtin.file: {path: "{{ mongodb.persistence.host_path }}", state: directory, mode: "0755"}
+  become: true
+  when: mongodb.persistence.enabled | bool
+
+- name: MCX's data folders (only its own user reads them)
+  ansible.builtin.file: {path: "{{ item }}", state: directory, owner: "65532", group: "65532", mode: "0700"}
+  become: true
+  loop: ["{{ mcx.data_dir }}", "{{ mcx.data_dir }}/certs", "{{ mcx.data_dir }}/files"]
+  when: mcx.enabled | bool
+
+- name: MCX's users and groups files (a new site has none; existing ones are kept)
+  ansible.builtin.copy:
+    content: "{{ item.content }}"
+    dest: "{{ mcx.data_dir }}/{{ item.name }}"
+    owner: "65532"
+    group: "65532"
+    mode: "0600"
+    force: false
+  become: true
+  loop:
+    - {name: users.yaml, content: "users: []\n"}
+    - {name: groups.yaml, content: "groups: []\n"}
+  loop_control: {label: "{{ item.name }}"}
+  when: mcx.enabled | bool
+
+# --- is anything to do ----------------------------------------------------------------------------------------------
+- name: The running release's values
+  ansible.builtin.command: "{{ tc_helm }} -n {{ tc_ns }} get values {{ tc_release }} -o json"
+  become: "{{ k8s.become }}"
+  register: co_have
+  changed_when: false
+  failed_when: false
+
+- name: The running release's state
+  ansible.builtin.command: "{{ tc_helm }} -n {{ tc_ns }} status {{ tc_release }} -o json"
+  become: "{{ k8s.become }}"
+  register: co_status
+  changed_when: false
+  failed_when: false
+
+- name: Compare
+  ansible.builtin.set_fact:
+    co_have_values: "{{ (co_have.stdout | from_json) if (co_have.rc == 0 and co_have.stdout | trim not in ['', 'null']) else {} }}"
+    co_deployed: "{{ co_status.rc == 0 and (co_status.stdout | from_json).info.status == 'deployed' }}"
+
+- name: Up to date?
+  ansible.builtin.set_fact:
+    co_same: "{{ co_deployed and (co_have_values | to_json(sort_keys=true)) == (co_values | to_json(sort_keys=true)) }}"
+    co_upf_changed: >-
+      {{ co_have_values != {} and (co_have_values.upf | default({})) | to_json(sort_keys=true) != co_values.upf | to_json(sort_keys=true) }}
+    co_upf_type_changed: "{{ co_have_values != {} and (co_have_values.upf.type | default('')) != upf.type }}"
+
+# the BESS and eUPF pods hold the same N3/N6 addresses (and, with whole NICs, the same NICs): the old one is gone
+# before the new one starts
+- name: Remove the other user plane first
+  ansible.builtin.command: >-
+    {{ tc_kubectl }} -n {{ tc_ns }} delete {{ 'deployment/eupf' if upf.type == 'bess' else 'statefulset/upf' }}
+    --ignore-not-found --wait=true --timeout=180s
+  become: "{{ k8s.become }}"
+  when: co_upf_type_changed | bool
+  changed_when: true
+
+- name: Its pod is gone
+  ansible.builtin.command: >-
+    {{ tc_kubectl }} -n {{ tc_ns }} wait --for=delete pod -l app={{ 'eupf' if upf.type == 'bess' else 'upf' }} --timeout=180s
+  become: "{{ k8s.become }}"
+  when: co_upf_type_changed | bool
+  changed_when: false
+  failed_when: false
+
+- name: Install or upgrade TOSSI Core (helm)
+  ansible.builtin.command: >-
+    {{ tc_helm }} upgrade --install {{ tc_release }} /var/lib/tossi-core/deploy/chart
+    -n {{ tc_ns }} -f /var/lib/tossi-core/deploy/values.yaml --wait --timeout 20m
+  become: "{{ k8s.become }}"
+  when: not co_same | bool
+
+# the SMF associates with the UPF at start: a new user plane gets a fresh association
+- name: Restart the SMF for the new user plane
+  ansible.builtin.command: "{{ tc_kubectl }} -n {{ tc_ns }} rollout restart deployment/smf"
+  become: "{{ k8s.become }}"
+  when: co_upf_changed | bool
+
+- name: Every workload rolled out
+  ansible.builtin.command: "{{ tc_kubectl }} -n {{ tc_ns }} rollout status {{ item }} --timeout=600s"
+  become: "{{ k8s.become }}"
+  changed_when: false
+  loop: "{{ ['statefulset/mongodb', 'deployment/webui', 'deployment/nrf', 'deployment/amf', 'deployment/smf'] + (['statefulset/upf'] if upf.type == 'bess' else ['deployment/eupf']) }}"
+
+- name: Every pod is ready
+  ansible.builtin.command: "{{ tc_kubectl }} -n {{ tc_ns }} wait --for=condition=Ready pod --all --timeout=600s"
+  become: "{{ k8s.become }}"
+  changed_when: false

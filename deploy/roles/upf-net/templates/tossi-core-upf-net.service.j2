@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# TOSSI Core: this server's side of the user plane ({{ tc_upf_mode }}), written by deploy/roles/upf-net.
+# Start: the UPF's gateways, the UE-pool routes, NAT and the MSS clamp. Stop: all of it removed again.
+# Every start line is safe to run again: what may already exist is deleted first ("-" = a failure is fine).
+[Unit]
+Description=TOSSI Core user plane host network ({{ tc_upf_mode }})
+Wants=network-online.target
+After=network-online.target
+Before=kubelet.service rke2-server.service rke2-agent.service k3s.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/sysctl -qw net.ipv4.ip_forward=1
+{% if un_dummy %}
+# no NIC needed: the macvlans hang off a dummy interface (everything on this server)
+ExecStart=-/usr/sbin/ip link add {{ tc_parent }} type dummy
+ExecStart=/usr/sbin/ip link set {{ tc_parent }} up
+{% endif %}
+{% if tc_upf_kind == 'macvlan' %}
+# the gateways: two macvlans of {{ tc_parent }}, the UPF pod has two more of it
+{% for side in ['access', 'core'] %}
+ExecStart=-/usr/sbin/ip link del {{ un_dev[side] }}
+ExecStart=/usr/sbin/ip link add {{ un_dev[side] }} link {{ tc_parent }} type macvlan mode bridge
+ExecStart=/usr/sbin/ip addr replace {{ upf[side].gateway }}/{{ un_prefix[side] }} dev {{ un_dev[side] }}
+ExecStart=/usr/sbin/ip link set {{ un_dev[side] }} up
+ExecStart=/usr/sbin/sysctl -qw net.ipv4.conf.{{ un_dev[side] | replace('.', '/') }}.forwarding=1 net.ipv4.conf.{{ un_dev[side] | replace('.', '/') }}.rp_filter=2
+{% endfor %}
+# {{ tc_parent }} answers ARP only for its own addresses, never for the gateways on the macvlans
+ExecStart=/usr/sbin/sysctl -qw net.ipv4.conf.{{ tc_parent | replace('.', '/') }}.arp_ignore=1 net.ipv4.conf.{{ tc_parent | replace('.', '/') }}.arp_announce=2
+{% if not un_dummy %}
+# AF_PACKET reads whole frames: no receive offload merging on the parent
+ExecStart=-/usr/sbin/ethtool -K {{ tc_parent }} gro off
+{% endif %}
+{% else %}
+# the gateways: addresses on {{ un_dev.core }}, on the same L2 network as the UPF's own NICs
+ExecStart=/usr/sbin/ip link set {{ un_dev.core }} up
+ExecStart=/usr/sbin/ip addr replace {{ upf.access.gateway }}/{{ un_prefix.access }} dev {{ un_dev.access }}
+ExecStart=/usr/sbin/ip addr replace {{ upf.core.gateway }}/{{ un_prefix.core }} dev {{ un_dev.core }}
+{% endif %}
+{% for n in un_neighbours %}
+ExecStart=/usr/sbin/ip neigh replace {{ n.ip }} lladdr {{ n.mac }} dev {{ n.dev }} nud permanent
+{% endfor %}
+{% for pool in tc_ue_pools %}
+# the phones' addresses ({{ pool }}) are behind the UPF's N6 address
+ExecStart=/usr/sbin/ip route replace {{ pool }} via {{ upf.core.upf }} dev {{ un_dev.core }} onlink
+{% endfor %}
+{% for r in un_rules %}
+ExecStart=-/usr/sbin/iptables {{ r.table }} -D {{ r.rule }}
+ExecStart=/usr/sbin/iptables {{ r.table }} -I {{ r.rule }}
+{% endfor %}
+{% for r in un_rules %}
+ExecStop=-/usr/sbin/iptables {{ r.table }} -D {{ r.rule }}
+{% endfor %}
+{% for pool in tc_ue_pools %}
+ExecStop=-/usr/sbin/ip route del {{ pool }} via {{ upf.core.upf }}
+{% endfor %}
+{% for n in un_neighbours %}
+ExecStop=-/usr/sbin/ip neigh del {{ n.ip }} dev {{ n.dev }}
+{% endfor %}
+{% if tc_upf_kind == 'macvlan' %}
+ExecStop=-/usr/sbin/ip link del {{ un_dev.access }}
+ExecStop=-/usr/sbin/ip link del {{ un_dev.core }}
+{% else %}
+ExecStop=-/usr/sbin/ip addr del {{ upf.access.gateway }}/{{ un_prefix.access }} dev {{ un_dev.access }}
+ExecStop=-/usr/sbin/ip addr del {{ upf.core.gateway }}/{{ un_prefix.core }} dev {{ un_dev.core }}
+{% endif %}
+{% if un_dummy %}
+ExecStop=-/usr/sbin/ip link del {{ tc_parent }}
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

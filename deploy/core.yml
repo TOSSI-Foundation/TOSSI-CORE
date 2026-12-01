@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# TOSSI Core, standalone: the whole core on one Kubernetes cluster from vars/core.yml.
+#   install: k8s (optional) -> preflight -> upf-net -> core (chart) -> provision -> verify
+#   remove (--tags remove): core -> upf-net, in reverse
+# make install / make status / make remove run this (see Makefile)
+- name: TOSSI Core
+  hosts: core
+  gather_facts: true
+  gather_subset: [network, hardware, virtual]
+  vars_files:
+    - vars/core.yml
+  vars:
+    deploy_dir: "{{ playbook_dir }}"
+  pre_tasks:
+    - name: The settings every role reads
+      ansible.builtin.import_tasks: settings.yml
+      tags: [always]
+  roles:
+    - {role: k8s, when: k8s.install | bool, tags: [install, k8s]}
+    - {role: preflight, tags: [install, preflight]}
+    - {role: upf-net, tags: [install, upf-net]}
+    - {role: core, tags: [install, core]}
+    - {role: provision, tags: [install, provision]}
+    - {role: verify, tags: [install, verify]}
+
+- name: Remove TOSSI Core
+  hosts: core
+  gather_facts: true
+  gather_subset: [network]
+  vars_files:
+    - vars/core.yml
+  vars:
+    deploy_dir: "{{ playbook_dir }}"
+  tasks:
+    - name: The settings
+      ansible.builtin.import_tasks: settings.yml
+      tags: [never, remove]
+    - name: The core
+      ansible.builtin.import_role: {name: core, tasks_from: remove}
+      tags: [never, remove]
+    - name: The user plane's host network
+      ansible.builtin.import_role: {name: upf-net, tasks_from: remove}
+      tags: [never, remove]
+    - name: Kubernetes (only when this deploy installed it)
+      ansible.builtin.import_role: {name: k8s, tasks_from: remove}
+      when: k8s.install | bool
+      tags: [never, remove]

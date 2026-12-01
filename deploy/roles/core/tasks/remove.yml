@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# Undo roles/core: the release, everything left in its namespace, the namespace, and (remove.data) the data folders.
+- name: Uninstall the release
+  ansible.builtin.command: "{{ tc_helm }} -n {{ tc_ns }} uninstall {{ tc_release }} --wait --timeout 5m"
+  become: "{{ k8s.become }}"
+  register: co_un
+  changed_when: co_un.rc == 0
+  failed_when: co_un.rc != 0 and 'not found' not in co_un.stderr
+
+- name: Delete the namespace (the kept CA goes with it)
+  ansible.builtin.command: "{{ tc_kubectl }} delete namespace {{ tc_ns }} --ignore-not-found --wait=true --timeout=300s"
+  become: "{{ k8s.become }}"
+  register: co_ns
+  changed_when: "'deleted' in co_ns.stdout"
+
+- name: Delete the data folders
+  ansible.builtin.file: {path: "{{ item }}", state: absent}
+  become: true
+  loop: "{{ ([mongodb.persistence.host_path, mcx.data_dir] if remove.data | bool else []) + ['/var/lib/tossi-core/deploy'] }}"
+
+- name: The parent folder, when empty
+  ansible.builtin.command: rmdir /var/lib/tossi-core
+  become: true
+  register: co_rmdir
+  changed_when: co_rmdir.rc == 0
+  failed_when: false

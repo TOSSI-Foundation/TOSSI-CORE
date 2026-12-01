@@ -1,0 +1,229 @@
+{{/*
+SPDX-FileCopyrightText: 2026 TOSSI Foundation
+SPDX-License-Identifier: Apache-2.0
+
+The configuration file of each control-plane NF. The keys are the ones the NF binaries read; the PLMN, slices, DNNs
+and UPFs are not here: each NF takes them from the config store (webuiUri) at run time.
+*/}}
+
+{{- define "tossi.cfg.nrf" -}}
+info: {version: 1.0.0, description: TOSSI Core NRF}
+configuration:
+  {{- include "tossi.sbi" (list "nrf" 29510) | nindent 2 }}
+  webuiUri: {{ include "tossi.storeUri" . }}
+  MongoDBName: tossi
+  MongoDBUrl: {{ include "tossi.mongoUri" . }}
+  mongodb: {name: tossi, url: {{ include "tossi.mongoUri" . | quote }}}
+  mongoDBStreamEnable: false
+  nfProfileExpiryEnable: true
+  nfKeepAliveTime: 60
+  serviceNameList: [nnrf-nfm, nnrf-disc]
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.amf" -}}
+{{- $dnns := list }}{{ range .Values.network.dnns }}{{ $dnns = append $dnns .name }}{{ end -}}
+info: {version: 1.0.0, description: TOSSI Core AMF}
+configuration:
+  {{- include "tossi.sbi" (list "amf" 29518) | nindent 2 }}
+  {{- include "tossi.common" . | nindent 2 }}
+  amfName: AMF
+  amfId: {{ .Values.amf.amf_id | quote }}
+  ngapIpList: [0.0.0.0]
+  ngappPort: 38412
+  sctpGrpcPort: 9000
+  enableSctpLb: false
+  enableNrfCaching: true
+  nrfCacheEvictionInterval: 900
+  debugProfilePort: 5001
+  serviceNameList: [namf-comm, namf-evts, namf-mt, namf-loc, namf-oam]
+  supportDnnList: {{ toJson $dnns }}
+  networkName: {full: {{ .Values.network.network_name.full | quote }}, short: {{ .Values.network.network_name.short | quote }}}
+  networkFeatureSupport5GS:
+    enable: true
+    imsVoPS: {{ ternary 1 0 .Values.amf.ims_voice }}
+    emc: 0
+    emf: 0
+    iwkN26: 0
+    mpsi: 0
+    emcN3: 0
+    mcsi: 0
+  security:
+    integrityOrder: {{ toJson .Values.amf.integrity }}
+    cipheringOrder: {{ toJson .Values.amf.ciphering }}
+  {{- with .Values.amf.smsf_uri }}
+  smsfUri: {{ . }}
+  {{- end }}
+  enableDBStore: true
+  amfDBName: tossi_amf
+  mongodb: {name: tossi, url: {{ include "tossi.mongoUri" . | quote }}}
+  kafkaInfo:
+    enableKafka: {{ .Values.kafka.enabled }}
+    brokerUri: kafka
+    brokerPort: 9092
+    topicName: tossi-data-source-amf
+  t3502Value: 720
+  t3512Value: 3600
+  non3gppDeregistrationTimerValue: 3240
+  {{- range list "t3513" "t3522" "t3550" "t3560" "t3565" }}
+  {{ . }}: {enable: true, expireTime: 6s, maxRetryTimes: 4}
+  {{- end }}
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.smf" -}}
+info: {version: 1.0.0, description: TOSSI Core SMF}
+configuration:
+  {{- include "tossi.sbi" (list "smf" 29502) | nindent 2 }}
+  {{- include "tossi.common" . | nindent 2 }}
+  smfName: SMF
+  pfcp: {addr: POD_IP}
+  enableUPFAdapter: false
+  enableNrfCaching: true
+  nrfCacheEvictionInterval: 900
+  debugProfilePort: 5001
+  serviceNameList: [nsmf-pdusession, nsmf-event-exposure]
+  {{- with .Values.smf.pcscf }}
+  pcscfInfos: {ipv4: {{ . }}}
+  {{- end }}
+  enableDBStore: true
+  smfDBName: tossi_smf
+  mongodb: {name: tossi, url: {{ include "tossi.mongoUri" . | quote }}}
+  kafkaInfo:
+    enableKafka: {{ .Values.kafka.enabled }}
+    brokerUri: kafka
+    brokerPort: 9092
+    topicName: tossi-data-source-smf
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.ausf" -}}
+info: {version: 1.0.0, description: TOSSI Core AUSF}
+configuration:
+  {{- include "tossi.sbi" (list "ausf" 29509) | nindent 2 }}
+  {{- include "tossi.common" . | nindent 2 }}
+  groupId: ausfGroup001
+  enableNrfCaching: true
+  nrfCacheEvictionInterval: 900
+  serviceNameList: [nausf-auth]
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.udm" -}}
+{{- $k := .Values.udm.keys -}}
+info: {version: 1.0.0, description: TOSSI Core UDM}
+configuration:
+  {{- include "tossi.sbi" (list "udm" 29503) | nindent 2 }}
+  {{- include "tossi.common" . | nindent 2 }}
+  enableNrfCaching: true
+  nrfCacheEvictionInterval: 900
+  serviceList: [nudm-sdm, nudm-uecm, nudm-ueau, nudm-ee, nudm-pp]
+  keys:
+    udmProfileAHNPrivateKey: {{ $k.profile_a_private }}
+    udmProfileAHNPublicKey: {{ $k.profile_a_public }}
+    udmProfileBHNPrivateKey: {{ $k.profile_b_private }}
+    udmProfileBHNPublicKey: {{ $k.profile_b_public }}
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.udr" -}}
+info: {version: 1.0.0, description: TOSSI Core UDR}
+configuration:
+  {{- include "tossi.sbi" (list "udr" 29504) | nindent 2 }}
+  {{- include "tossi.common" . | nindent 2 }}
+  mongodb:
+    name: tossi
+    url: {{ include "tossi.mongoUri" . | quote }}
+    authKeysDbName: authentication
+    authUrl: {{ include "tossi.mongoUri" . | quote }}
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.pcf" -}}
+info: {version: 1.0.0, description: TOSSI Core PCF}
+configuration:
+  {{- include "tossi.sbi" (list "pcf" 29507) | nindent 2 }}
+  {{- include "tossi.common" . | nindent 2 }}
+  pcfName: PCF
+  defaultBdtRefId: BdtPolicyId-
+  enableNrfCaching: true
+  nrfCacheEvictionInterval: 900
+  mongodb: {name: tossi, url: {{ include "tossi.mongoUri" . | quote }}}
+  serviceList:
+    - {serviceName: npcf-am-policy-control}
+    - {serviceName: npcf-smpolicycontrol, suppFeat: 3fff}
+    - {serviceName: npcf-bdtpolicycontrol}
+    - {serviceName: npcf-policyauthorization, suppFeat: "3"}
+    - {serviceName: npcf-eventexposure}
+    - {serviceName: npcf-ue-policy-control}
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.nssf" -}}
+{{- $s := .Values.network.slice -}}
+info: {version: 1.0.0, description: TOSSI Core NSSF}
+configuration:
+  {{- include "tossi.sbi" (list "nssf" 29531) | nindent 2 }}
+  {{- include "tossi.common" . | nindent 2 }}
+  nssfName: NSSF
+  serviceNameList: [nnssf-nsselection, nnssf-nssaiavailability]
+  nsiList:
+    - snssai: {sst: {{ $s.sst }}, sd: {{ $s.sd | quote }}}
+      nsiInformationList:
+        - {nrfId: "{{ include "tossi.nrfUri" . }}/nnrf-nfm/v1/nf-instances", nsiId: 22}
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.nwdaf" -}}
+{{- $s := .Values.network.slice -}}
+{{- $p := .Values.network.plmn -}}
+info: {version: 1.0.0, description: TOSSI Core NWDAF}
+configuration:
+  {{- include "tossi.sbi" (list (include "tossi.fqdn" (list "nwdaf" .)) 29520) | nindent 2 }}
+  nrfUri: {{ include "tossi.nrfUri" . }}
+  nwdafName: NWDAF
+  metricsPort: 9089
+  plmnList: [{mcc: {{ $p.mcc | quote }}, mnc: {{ $p.mnc | quote }}}]
+  serviceNameList: [nnwdaf-eventssubscription, nnwdaf-analyticsinfo]
+  mongodb: {name: nwdaf, url: {{ include "tossi.mongoUri" . | quote }}}
+  readiness: {requireNrfRegistration: true}
+  shutdownGracePeriod: 10s
+  analytics:
+    engines: [NF_LOAD, SLICE_LOAD_LEVEL, NSI_LOAD_LEVEL]
+    sliceLoad:
+      slices: [{sst: {{ $s.sst }}, sd: {{ $s.sd | quote }}, capacity: {{ .Values.nwdaf.slice_capacity }}}]
+  dataCollection:
+    amf:
+      events:
+        - {type: REGISTRATION_STATE_REPORT, immediateFlag: true}
+        - {type: CONNECTIVITY_STATE_REPORT, immediateFlag: true}
+        - {type: UES_IN_AREA_REPORT, immediateFlag: true, snssai: {sst: {{ $s.sst }}, sd: {{ $s.sd | quote }}}}
+    nrfLoad: {nfTypes: [AUSF, UDM, UDR, PCF, NSSF]}
+    upf: {enabled: {{ .Values.nwdaf.upf_events }}}
+  nrf:
+    statusSubscriptions: false
+    statusSubscriptionNfTypes: [AMF, SMF, UPF]
+{{ include "tossi.logger" . }}
+{{- end }}
+
+{{- define "tossi.cfg.lmf" -}}
+{{- $p := .Values.network.plmn -}}
+nfInstanceId: {{ .Values.lmf.nf_instance_id | quote }}
+lmfId: {{ .Values.lmf.lmf_id | quote }}
+nrfUri: {{ include "tossi.nrfUri" . }}
+plmnList: [{mcc: {{ $p.mcc | quote }}, mnc: {{ $p.mnc | quote }}}]
+sbi:
+  scheme: https
+  bindAddress: 0.0.0.0
+  port: 29572
+  registerAddress: {{ include "tossi.fqdn" (list "lmf" .) }}
+  tls: {pem: /var/run/certs/tls.crt, key: /var/run/certs/tls.key, ca: /var/run/certs/ca.crt}
+positioning:
+  ellipseConfidence: 68
+  maxResponseSeconds: 30
+  ecid: {enabled: {{ .Values.lmf.ecid }}, quantities: [cell-ID, sS-RSRP]}
+  uplink: {enabled: false, trpRefreshSeconds: 60}
+  ntn: {enabled: false}
+cells: []
+logging: {level: {{ .Values.log_level }}}
+{{- end }}

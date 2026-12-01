@@ -48,7 +48,7 @@ submodules, so one checkout builds the whole core.
 | `nfs/mcx` | [tossi-mcx](https://github.com/TOSSI-Foundation/tossi-mcx) | Mission-critical push-to-talk, data and video (MCPTT, MCData, MCVideo) |
 | `libs/tossi-libs` | [tossi-libs](https://github.com/TOSSI-Foundation/tossi-libs) | Shared Go libraries: OpenAPI models, NAS, NGAP, logging |
 | `pod-init/` | this repository | The init container of the network functions' pods |
-| `deploy/` | this repository | `deploy.sh`: TOSSI Core without the agents |
+| `deploy/` | this repository | TOSSI Core without the agents: `make install` |
 
 Every submodule is pinned to the commit this repository was released with.
 
@@ -155,40 +155,35 @@ Then:
 
 ## Option 2: deploy by hand, without the agents
 
-`deploy/deploy.sh` installs TOSSI Core on this machine without the agents. It runs the release steps of TOSSI-DEPLOY in
-order: it checks the machine, installs Kubernetes, then TOSSI NMS (the core's configuration store and subscriber
-database, which the core always needs), then every network function, then a health check.
+The `deploy/` folder installs the whole TOSSI Core with Ansible and its own Helm chart: every network function (NRF,
+AMF, SMF, AUSF, UDM, UDR, PCF, NSSF, NEF, NWDAF, LMF, SenF, MCX), the UPF, the configuration store, MongoDB and Kafka.
+No NMS and no agents. It needs a Kubernetes cluster with Helm and Multus, and `ansible-core` (`pip install ansible-core`).
 
 ```bash
 git clone --recurse-submodules https://github.com/TOSSI-Foundation/TOSSI-CORE
-cd TOSSI-CORE
-./deploy/deploy.sh --vars my-core.yaml
+cd TOSSI-CORE/deploy
 ```
 
-`my-core.yaml` holds your settings, in the shape of TOSSI-DEPLOY's `vars/main.yml`: the data interface
-(`core.data_iface`), the PLMN, the UPF mode and the UE address pool (`core.upf`). Without `--vars` the defaults are used.
-On a machine that already runs Kubernetes, add `--no-k8s`.
-
-`deploy.sh` uses TOSSI-DEPLOY from `$TOSSI_DEPLOY_DIR`, or from `../TOSSI-DEPLOY` beside this repository, or clones it
-once into `.tossi-deploy/`.
-
-Check and use:
+Set your values in `vars/core.yml` (the ones to change are marked `# CHANGE ME`: kubeconfig, PLMN, tracking area,
+slice, UE pool, subscribers, UPF mode and subnets). Then:
 
 ```bash
-kubectl -n tossi-core get pods           # every pod Running
+make install     # install the whole core
+make status      # check every part is up
+make remove      # remove everything
 ```
 
-Add subscribers in TOSSI NMS at `http://<server>:5000` (**Subscribers**), or through its API.
+Run `make install` again after any change to `vars/core.yml`; it only changes what differs.
 
-Remove:
+**UPF modes** (`upf.type` in `vars/core.yml`):
 
-```bash
-./deploy/deploy.sh --remove              # TOSSI Core and TOSSI NMS
-./deploy/deploy.sh --remove --with-k8s   # and Kubernetes
-```
-
-Each step can also be run on its own from TOSSI-DEPLOY: `./tossi make tossi-k8s-install`, `tossi-nms-install`,
-`tossi-5gc-install`, `tossi-verify`.
+| `upf.type` | mode setting | needs |
+|---|---|---|
+| `bess` | `bess.mode: af_packet` (default) | any NIC (two macvlans) |
+| `bess` | `bess.mode: af_xdp` | two whole NICs (`whole_nics`) |
+| `bess` | `bess.mode: dpdk` | SR-IOV VFs bound to vfio-pci, 1 GiB hugepages |
+| `eupf` | `eupf.attach: generic` | any NIC (two macvlans) |
+| `eupf` | `eupf.attach: native` | two whole NICs with native XDP |
 
 ---
 

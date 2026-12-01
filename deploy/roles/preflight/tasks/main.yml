@@ -1,0 +1,226 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# Can this server run TOSSI Core as vars/core.yml asks? Every check fails with what to do; nothing is changed here
+# except loading the SCTP module (kept at boot) and pulling the images.
+
+- name: Settings are complete
+  ansible.builtin.assert:
+    that:
+      - network.plmn.mcc | string | length == 3
+      - network.plmn.mnc | string | length in [2, 3]
+      - network.dnns | length > 0
+      - upf.type in ['bess', 'eupf']
+      - upf.type != 'bess' or upf.bess.mode in ['af_packet', 'af_xdp', 'dpdk']
+      - upf.type != 'eupf' or upf.eupf.attach in ['generic', 'native']
+      - tc_host_ip | length > 0
+      - upf.access.gateway | tossi_in_net(upf.access.subnet)
+      - upf.access.upf | tossi_in_net(upf.access.subnet)
+      - upf.core.gateway | tossi_in_net(upf.core.subnet)
+      - upf.core.upf | tossi_in_net(upf.core.subnet)
+      - not (upf.access.subnet | tossi_nets_overlap(upf.core.subnet))
+    fail_msg: >-
+      vars/core.yml is not consistent: PLMN mcc 3 digits / mnc 2-3, at least one DNN, upf.type bess|eupf with a
+      known mode, the gateway and UPF addresses inside their subnets, access and core subnets apart, and this server
+      needs a default route.
+    quiet: true
+
+- name: Kubernetes answers
+  ansible.builtin.command: "{{ tc_kubectl }} get nodes -o json"
+  become: "{{ k8s.become }}"
+  register: pf_nodes
+  changed_when: false
+  failed_when: false
+
+- name: Kubernetes is reachable
+  ansible.builtin.assert:
+    that: pf_nodes.rc == 0
+    fail_msg: >-
+      kubectl cannot reach a cluster with {{ tc_kubeconfig }} ({{ pf_nodes.stderr | default('') | trim }}).
+      Set k8s.kubeconfig (and k8s.become when only root reads it), or k8s.install: true on a bare server.
+    quiet: true
+
+- name: A node is Ready
+  ansible.builtin.assert:
+    that: >-
+      (pf_nodes.stdout | from_json)['items'] | map(attribute='status.conditions') | flatten
+      | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list | length > 0
+    fail_msg: no Kubernetes node is Ready
+    quiet: true
+
+- name: Helm is installed
+  ansible.builtin.command: "{{ tc_helm }} version --short"
+  become: "{{ k8s.become }}"
+  register: pf_helm
+  changed_when: false
+  failed_when: pf_helm.rc != 0
+
+- name: Multus is installed (the UPF's access and core interfaces)
+  ansible.builtin.command: "{{ tc_kubectl }} get crd network-attachment-definitions.k8s.cni.cncf.io"
+  become: "{{ k8s.become }}"
+  register: pf_multus
+  changed_when: false
+  failed_when: false
+
+- name: Multus is there
+  ansible.builtin.assert:
+    that: pf_multus.rc == 0
+    fail_msg: >-
+      Multus is not installed (no NetworkAttachmentDefinition CRD). Install it (RKE2: cni: [multus, canal]) or set
+      k8s.install: true on a bare server.
+    quiet: true
+
+- name: The CNI plugin the UPF needs is on this node
+  ansible.builtin.stat:
+    path: "/opt/cni/bin/{{ {'macvlan': 'macvlan', 'whole': 'host-device', 'sriov': 'sriov'}[tc_upf_kind] }}"
+  register: pf_cni
+
+- name: CNI plugin present
+  ansible.builtin.assert:
+    that: pf_cni.stat.exists
+    fail_msg: "/opt/cni/bin/{{ {'macvlan': 'macvlan', 'whole': 'host-device', 'sriov': 'sriov'}[tc_upf_kind] }} is missing (install the CNI plugins)"
+    quiet: true
+
+- name: The SCTP module is loaded (N2 to the AMF, Ns to the SenF)
+  ansible.builtin.command: modprobe sctp
+  become: true
+  changed_when: false
+
+- name: Keep SCTP loaded at boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/tossi-core.conf
+    content: "# TOSSI Core: N2 (AMF) and Ns (SenF) are SCTP\nsctp\n"
+    mode: "0644"
+  become: true
+
+# --- the user plane's interfaces --------------------------------------------------------------------------------------
+- name: The macvlan parent NIC exists
+  ansible.builtin.assert:
+    that: upf.macvlan.dummy | bool or tc_parent in ansible_interfaces
+    fail_msg: "upf.macvlan.parent {{ tc_parent }} is not an interface of this server ({{ ansible_interfaces | join(', ') }})"
+    quiet: true
+  when: tc_upf_kind == 'macvlan'
+
+- name: The whole NICs exist and are not this server's own network
+  ansible.builtin.assert:
+    that:
+      - upf.whole_nics.access | length > 0 and upf.whole_nics.core | length > 0
+      - upf.whole_nics.access != tc_wan and upf.whole_nics.core != tc_wan
+      - upf.whole_nics.gateway_iface in ansible_interfaces
+    fail_msg: >-
+      {{ tc_upf_mode }} takes two whole NICs: set upf.whole_nics.access / core (never the default-route NIC
+      {{ tc_wan }}) and gateway_iface (a NIC here on the same L2 network)
+    quiet: true
+  when: tc_upf_kind == 'whole'
+
+- name: Hugepages for DPDK
+  when: tc_upf_kind == 'sriov'
+  block:
+    - name: 1 GiB hugepages the node offers
+      ansible.builtin.set_fact:
+        pf_hp: "{{ ((pf_nodes.stdout | from_json)['items'][0].status.allocatable['hugepages-1Gi'] | default('0')) | regex_replace('Gi$', '') | int }}"
+    - name: Enough hugepages
+      ansible.builtin.assert:
+        that: pf_hp | int >= upf.bess.dpdk.hugepages_needed_gb | int
+        fail_msg: "dpdk needs {{ upf.bess.dpdk.hugepages_needed_gb }} x 1 GiB hugepages on the node, it offers {{ pf_hp }}"
+        quiet: true
+
+# --- addresses ------------------------------------------------------------------------------------------------------
+- name: This server's addresses
+  ansible.builtin.command: ip -4 -o addr show
+  register: pf_addrs
+  changed_when: false
+
+- name: Addresses here inside the UPF subnets, other than our own gateways
+  ansible.builtin.set_fact:
+    pf_clash: >-
+      {% set out = [] %}{% for l in pf_addrs.stdout_lines %}{% set f = l.split() %}
+      {%- if f[3].split('/')[0] not in [upf.access.gateway, upf.core.gateway]
+            and (f[3] | tossi_in_net(upf.access.subnet) or f[3] | tossi_in_net(upf.core.subnet)) %}
+      {{- out.append(f[1] ~ ' ' ~ f[3]) or '' }}{% endif %}{% endfor %}{{ out }}
+
+- name: The UPF subnets are free on this server
+  ansible.builtin.assert:
+    that: pf_clash | length == 0
+    fail_msg: "{{ pf_clash | join(', ') }} on this server lie in upf.access.subnet / upf.core.subnet: pick free subnets"
+    quiet: true
+
+- name: Someone on the LAN answers for a gateway address
+  ansible.builtin.command: "arping -c 2 -w 3 -I {{ tc_wan }} {{ item }}"
+  become: true
+  loop: "{{ [upf.access.gateway, upf.core.gateway] | reject('in', pf_addrs.stdout | regex_findall('inet ([0-9.]+)/')) | list }}"
+  register: pf_arp
+  changed_when: false
+  failed_when: false
+
+- name: The gateway addresses are free on the LAN
+  ansible.builtin.assert:
+    that: pf_arp.results | selectattr('rc', 'equalto', 0) | list | length == 0
+    fail_msg: >-
+      {{ pf_arp.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | join(', ') }} already answer on
+      {{ tc_wan }}: another machine uses that subnet; pick free upf.access / upf.core subnets
+    quiet: true
+
+# --- MCX takes host ports -------------------------------------------------------------------------------------------
+- name: Is MCX ours already
+  ansible.builtin.command: "{{ tc_kubectl }} -n {{ tc_ns }} get deploy mcx -o name"
+  become: "{{ k8s.become }}"
+  register: pf_mcx
+  changed_when: false
+  failed_when: false
+  when: mcx.enabled | bool
+
+- name: Listeners on MCX's host ports
+  ansible.builtin.shell: "ss -Hlntu | awk '{print $1, $5}' | grep -E '^(udp .*:5070|tcp .*:(5071|8443|7778))$' || true"
+  become: true
+  register: pf_ports
+  changed_when: false
+  when: mcx.enabled | bool and pf_mcx.rc != 0
+
+- name: MCX's ports are free
+  ansible.builtin.assert:
+    that: pf_ports.stdout | trim | length == 0
+    fail_msg: "Something on this server holds MCX's ports ({{ pf_ports.stdout_lines | join('; ') }}): stop it, or mcx.enabled: false"
+    quiet: true
+  when: mcx.enabled | bool and pf_mcx.rc != 0
+
+# --- images ---------------------------------------------------------------------------------------------------------
+- name: The node's container runtime socket
+  ansible.builtin.stat: {path: "{{ item }}"}
+  loop: [/run/k3s/containerd/containerd.sock, /run/containerd/containerd.sock, /var/run/crio/crio.sock]
+  become: true
+  register: pf_sock
+
+- name: The images this deploy uses
+  ansible.builtin.set_fact:
+    pf_cri: "{{ pf_sock.results | selectattr('stat.exists') | map(attribute='item') | first | default('') }}"
+    pf_images: >-
+      {{ (['nrf', 'amf', 'smf', 'ausf', 'udm', 'udr', 'pcf', 'nssf', 'webui', 'pod_init', 'mongodb']
+          + (['kafka'] if kafka.enabled | bool else []) + (['nwdaf'] if nwdaf.enabled | bool else [])
+          + (['lmf'] if lmf.enabled | bool else []) + (['nef'] if nef.enabled | bool else [])
+          + (['senf'] if senf.enabled | bool else []) + (['mcx'] if mcx.enabled | bool else [])
+          + (['upf_bess', 'upf_pfcp'] if upf.type == 'bess' else ['eupf']))
+         | map('extract', images) | list }}
+
+- name: crictl on this node
+  ansible.builtin.shell: "command -v crictl || ls /var/lib/rancher/rke2/bin/crictl 2>/dev/null || true"
+  register: pf_crictl
+  changed_when: false
+
+- name: Images the node has
+  ansible.builtin.command: "{{ pf_crictl.stdout_lines | first }} --runtime-endpoint unix://{{ pf_cri }} images -o json"
+  become: true
+  register: pf_have
+  changed_when: false
+  when: pf_cri | length > 0 and pf_crictl.stdout | trim | length > 0
+
+- name: Pull the missing images onto the node (one at a time and retried, as a slow registry link times out)
+  ansible.builtin.command: "{{ pf_crictl.stdout_lines | first }} --runtime-endpoint unix://{{ pf_cri }} pull {{ item }}"
+  become: true
+  loop: >-
+    {{ pf_images | difference((pf_have.stdout | from_json).images | map(attribute='repoTags') | flatten)
+       if (pf_have.stdout | default('')) | length > 0 else [] }}
+  register: pf_pull
+  until: pf_pull.rc == 0
+  retries: 8
+  delay: 10

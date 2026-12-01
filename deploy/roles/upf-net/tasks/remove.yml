@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# Undo roles/upf-net: stopping the unit removes its interfaces, routes and rules (its ExecStop lines).
+- name: Is the host network unit installed
+  ansible.builtin.stat: {path: /etc/systemd/system/tossi-core-upf-net.service}
+  register: un_have
+
+- name: Stop and disable it (removes the gateways, routes, NAT and clamp)
+  ansible.builtin.systemd: {name: tossi-core-upf-net.service, state: stopped, enabled: false}
+  become: true
+  when: un_have.stat.exists
+
+- name: Remove its files
+  ansible.builtin.file: {path: "{{ item }}", state: absent}
+  become: true
+  loop: [/etc/systemd/system/tossi-core-upf-net.service, /etc/tossi-core]
+
+- name: Reload systemd
+  ansible.builtin.systemd: {daemon_reload: true}
+  become: true
+  when: un_have.stat.exists
+
+- name: The SCTP module setting
+  ansible.builtin.file: {path: /etc/modules-load.d/tossi-core.conf, state: absent}
+  become: true

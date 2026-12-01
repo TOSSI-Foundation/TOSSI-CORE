@@ -1,0 +1,171 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# Every setting of a standalone TOSSI Core, with working defaults. Values marked "# CHANGE ME" are the ones a real
+# site must set (the reason is next to each). Edit this file, then run `make install` in this folder.
+
+# --- Kubernetes ---------------------------------------------------------------------------------------------------
+k8s:
+  install: false              # true: roles/k8s installs a single-node cluster (kubeadm, Calico, Multus) first
+  kubeconfig: ~/.kube/config  # CHANGE ME if your cluster's kubeconfig is elsewhere (RKE2: /etc/rancher/rke2/rke2.yaml)
+  become: false               # true when only root can read that kubeconfig (RKE2, K3s)
+  namespace: tossi-core
+  release: tossi-core
+  pod_cidr: 10.244.0.0/16     # roles/k8s only
+
+# --- images (every one can be pinned to another tag or registry) ---------------------------------------------------
+images:
+  pull_policy: IfNotPresent
+  nrf: docker.io/adityagairola23/nrf:3.1.3-fe7e619-tossi
+  amf: docker.io/adityagairola23/amf:3.3.2-14596a1-tossi
+  smf: docker.io/adityagairola23/smf:4.3.3-ef5abcd-tossi
+  ausf: docker.io/adityagairola23/ausf:3.1.2-d490042-tossi
+  udm: docker.io/adityagairola23/udm:3.1.2-343ed07-tossi
+  udr: docker.io/adityagairola23/udr:3.1.2-b0ec22e-tossi
+  pcf: docker.io/adityagairola23/pcf:3.2.2-1da60c7-tossi
+  nssf: docker.io/adityagairola23/nssf:3.1.2-a7268dd-tossi
+  nwdaf: docker.io/adityagairola23/5gc-nwdaf:0.1.0-5684f87-tossi
+  lmf: docker.io/adityagairola23/lmf:1.0.0-8ff02f7-levels-11180847
+  nef: docker.io/adityagairola23/nef:1.2.5-dde021b-tossi
+  senf: docker.io/adityagairola23/senf:0.4.0-d418a50-senf
+  mcx: docker.io/adityagairola23/mcx:0.1.0-c43b352-levels-11180847
+  webui: docker.io/adityagairola23/nms:0.1.140          # the config store
+  pod_init: docker.io/adityagairola23/pod-init:1.3.1-6412aad
+  upf_bess: docker.io/adityagairola23/upf-bess:2.6.3-f95cc48-logs-11041331
+  upf_pfcp: docker.io/adityagairola23/upf-pfcp:2.6.3-f95cc48-slice-11060351
+  eupf: docker.io/adityagairola23/eupf:1.0.0-4dd0c95-tossi
+  mongodb: docker.io/library/mongo:7.0
+  kafka: docker.io/bitnamilegacy/kafka:4.0.0-debian-12-r10
+
+log_level: info               # info: events only; debug: every request and heartbeat
+
+# --- the network ---------------------------------------------------------------------------------------------------
+network:
+  plmn: {mcc: "001", mnc: "01"}     # CHANGE ME: your PLMN; 001/01 is the test network, SIMs must carry the same
+  tac: 1                            # CHANGE ME: the tracking area your gNBs announce
+  slice: {name: default, sst: 1, sd: "010203"}   # CHANGE ME if your gNBs/SIMs use another slice
+  network_name: {full: TOSSI5G, short: TOSSI}
+  dns: [8.8.8.8, 1.1.1.1]           # what phones are told to use
+  mtu: 1400                         # the UEs' MTU: 1400 + 44 bytes of GTP-U fits a 1500-byte N3 link
+  dnns:
+    - name: internet
+      ue_pool: 172.250.0.0/16       # CHANGE ME if this range is used on your network: the phones' addresses
+      qos: {five_qi: 9, arp: 6, uplink_mbps: 200, downlink_mbps: 1000, traffic_class: platinum}
+
+# the SIMs the core accepts (written into the config store; an existing subscriber is never overwritten)
+subscribers:                        # CHANGE ME: your SIMs' IMSI, K and OPc (K/OPc here are the 3GPP TS 35.208 test set 1)
+  - {imsi: "001010000000001", key: "465b5ce8b199b49faa5f0a2ee238a6bc", opc: "cd63cb71954a9f4e48a5994e37a02baf", sqn: "000000000020"}
+  - {imsi: "001010000000002", key: "465b5ce8b199b49faa5f0a2ee238a6bc", opc: "cd63cb71954a9f4e48a5994e37a02baf", sqn: "000000000020"}
+
+# --- the control plane ---------------------------------------------------------------------------------------------
+amf:
+  n2_address: ""                    # empty: this server's default-route address. CHANGE ME if gNBs reach N2 elsewhere
+  amf_id: cafe00
+  ims_voice: false                  # true when an IMS serves voice over this core
+  smsf_uri: ""                      # an SMSF for SMS over NAS (empty: none)
+  ciphering: [NEA0]
+  integrity: [NIA1, NIA2]
+
+smf:
+  pcscf: ""                         # the P-CSCF phones are told about (empty: no IMS)
+
+udm:
+  # the home network keys SUCI is concealed with. CHANGE ME for a real network: these are the public test keys
+  # (profile A / B of the 3GPP test vectors) that test SIMs use
+  keys:
+    profile_a_private: c53c22208b61860b06c62e5406a7b330c2b577aa5558981510d128247d38bd1d
+    profile_a_public: 5a8d38864820197c3394b92613b20b91633cbd897119273bf8e4a6f4eec0a650
+    profile_b_private: F1AB1074477EBCC7F554EA1C5FC368B1616730155E0041AC447D6301975FECDA
+    profile_b_public: 0472DA71976234CE833A6907425867B82E074D44EF907DFB4B3E21C1C2256EBCD15A7DED52FCBB097A4ED250E036C7B9C8C7004C4EEDC4F068CD7BF8D3F900E3B4
+
+nf_load_report: true                # each NF's load in its NRF heartbeat (the NWDAF's NF_LOAD)
+
+# the config store (webui): the NFs read the network from it, provision writes through its API
+store:
+  authentication: true
+  admin_user: admin
+  admin_password: "Tossi-Change-Me-1"   # CHANGE ME: the store's first account (8+ chars, upper, lower, digit or symbol)
+
+mongodb:
+  persistence:
+    enabled: true                   # false: subscribers live only as long as the MongoDB pod
+    host_path: /var/lib/tossi-core/mongodb
+
+kafka:
+  enabled: true                     # the AMF/SMF analytics stream; the NWDAF uses it
+
+nwdaf:
+  enabled: true
+  slice_capacity: 5                 # PDU sessions the slice is sized for (SLICE_LOAD_LEVEL)
+  upf_events: true                  # the UPF's usage per session (Nupf_EventExposure) to the NWDAF
+
+lmf:
+  enabled: true
+  lmf_id: tossi-lmf-1
+  ecid: true
+
+nef:
+  enabled: true
+
+senf:
+  enabled: true
+  service_area: []                  # tracking areas it serves (empty: any)
+  afs: []                           # the AFs allowed to ask for sensing (empty: none yet)
+
+mcx:
+  enabled: true
+  address: ""                       # empty: this server's default-route address. CHANGE ME if phones reach MCX elsewhere
+  data_dir: /var/lib/tossi-core/mcx # its CA, users, groups and files (kept across redeploys; installed apps pin the CA)
+  media_ports: [40000, 40999]
+  max_bindings: 1000
+
+# --- the user plane --------------------------------------------------------------------------------------------------
+# type bess (modes af_packet, af_xdp, dpdk) or eupf (attach generic, native). The default, BESS af_packet, needs no
+# special NIC: two macvlans of one host NIC. Each mode's own settings are below; only the chosen one is used.
+upf:
+  type: bess                        # bess | eupf
+  ran_subnet: 172.20.0.0/16         # CHANGE ME: where your gNBs' N3 addresses are (the UPF routes them via access)
+  # the two networks between the UPF and this server. Both must be free on your network.
+  access:                           # N3: the gNBs reach the UPF here
+    subnet: 192.168.252.0/24        # CHANGE ME if used on your network
+    gateway: 192.168.252.1          # this server's address on it
+    upf: 192.168.252.3              # the UPF's N3 address (gNBs send GTP-U here)
+  core:                             # N6: the UPF sends the phones' traffic to this server, which NATs it out
+    subnet: 192.168.250.0/24        # CHANGE ME if used on your network
+    gateway: 192.168.250.1
+    upf: 192.168.250.3
+  nat: true                         # NAT the UE pools out of this server's default-route interface
+  mss: 1360                         # TCP MSS clamp for the UE pools (fits 1500 - 44 GTP-U - 40 IP/TCP)
+  wan_iface: ""                     # empty: the default-route interface (NAT goes out of it)
+
+  # af_packet, and the eUPF with attach generic: macvlans of one host NIC
+  macvlan:
+    parent: ""                      # empty: the default-route interface. CHANGE ME to a dedicated NIC if you have one
+    dummy: false                    # true: make `parent` as a dummy interface (all on one server, no NIC needed)
+    host_ifnames: {access: tossi-n3, core: tossi-n6}   # this server's two gateway macvlans
+
+  # af_xdp, and the eUPF with attach native: two whole NICs moved into the UPF pod
+  whole_nics:
+    access: ""                      # CHANGE ME: e.g. ens1f0 - it leaves this server's network while the UPF runs
+    core: ""                        # CHANGE ME: e.g. ens1f1
+    gateway_iface: ""               # CHANGE ME: a NIC of this server on the same L2 network as both (holds the gateways)
+
+  bess:
+    mode: af_packet                 # af_packet | af_xdp | dpdk
+    workers: 1
+    hwcksum: false                  # true on NICs that checksum GTP-U in hardware
+    max_sessions: 50000
+    slice_rate_bps: 10000000000
+    dpdk:                           # SR-IOV VFs bound to vfio-pci, offered by the SR-IOV device plugin
+      resource: intel.com/intel_sriov_vfio   # CHANGE ME: the device plugin's resource name for the VFs
+      hugepages: 2Gi                # 1 GiB hugepages the UPF takes (the node must have them reserved)
+      hugepages_needed_gb: 2
+
+  eupf:
+    attach: generic                 # generic (any NIC, macvlans) | native (whole NICs with native XDP)
+    # fixed MACs of its macvlans (generic): this server pins them as neighbours
+    macs: {access: "02:70:55:00:0a:03", core: "02:70:55:00:0b:03"}
+
+# --- removal -------------------------------------------------------------------------------------------------------
+remove:
+  data: true                        # make remove also deletes mongodb.persistence.host_path and mcx.data_dir

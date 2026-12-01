@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# Values derived once from vars/core.yml and this server's facts; every role reads these.
+- name: Derive the deploy's settings
+  ansible.builtin.set_fact:
+    tc_kubeconfig: "{{ k8s.kubeconfig | regex_replace('^~', ansible_env.HOME) }}"
+    tc_ns: "{{ k8s.namespace }}"
+    tc_release: "{{ k8s.release }}"
+    tc_host_ip: "{{ ansible_default_ipv4.address | default('') }}"
+    tc_wan: "{{ upf.wan_iface or (ansible_default_ipv4.interface | default('')) }}"
+    tc_ue_pools: "{{ network.dnns | map(attribute='ue_pool') | list }}"
+    tc_upf_kind: >-
+      {{ 'sriov' if (upf.type == 'bess' and upf.bess.mode == 'dpdk')
+         else 'whole' if ((upf.type == 'bess' and upf.bess.mode == 'af_xdp') or (upf.type == 'eupf' and upf.eupf.attach == 'native'))
+         else 'macvlan' }}
+    tc_upf_mode: "{{ ('bess-' ~ upf.bess.mode) if upf.type == 'bess' else ('eupf-' ~ upf.eupf.attach) }}"
+    tc_access_prefix: "{{ upf.access.subnet.split('/')[1] }}"
+    tc_core_prefix: "{{ upf.core.subnet.split('/')[1] }}"
+
+- name: Derive the addresses and the commands
+  ansible.builtin.set_fact:
+    tc_n2_address: "{{ amf.n2_address or tc_host_ip }}"
+    tc_mcx_address: "{{ mcx.address or tc_host_ip }}"
+    tc_parent: "{{ upf.macvlan.parent or tc_wan }}"
+    tc_kubectl: "kubectl --kubeconfig {{ tc_kubeconfig }}"
+    tc_helm: "helm --kubeconfig {{ tc_kubeconfig }}"
+    tc_upf_kind: "{{ tc_upf_kind | trim }}"

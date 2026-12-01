@@ -1,0 +1,109 @@
+# SPDX-FileCopyrightText: 2026 TOSSI Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# Is the core up? Every pod running and ready, every NF registered at the NRF, the AMF listening for N2, the UPF
+# associated with the SMF over PFCP, the subscribers readable through the store. Read-only.
+
+- name: The components this deploy runs
+  ansible.builtin.set_fact:
+    ve_nfs: >-
+      {{ ['nrf', 'amf', 'smf', 'ausf', 'udm', 'udr', 'pcf', 'nssf']
+         + (['nwdaf'] if nwdaf.enabled | bool else []) + (['lmf'] if lmf.enabled | bool else [])
+         + (['nef'] if nef.enabled | bool else []) + (['senf'] if senf.enabled | bool else []) }}
+    ve_apps: >-
+      {{ ['nrf', 'amf', 'smf', 'ausf', 'udm', 'udr', 'pcf', 'nssf', 'webui', 'mongodb']
+         + (['kafka'] if kafka.enabled | bool else []) + (['nwdaf'] if nwdaf.enabled | bool else [])
+         + (['lmf'] if lmf.enabled | bool else []) + (['nef'] if nef.enabled | bool else [])
+         + (['senf'] if senf.enabled | bool else []) + (['mcx'] if mcx.enabled | bool else [])
+         + (['upf'] if upf.type == 'bess' else ['eupf']) }}
+
+# --- pods -----------------------------------------------------------------------------------------------------------
+- name: Pods
+  ansible.builtin.command: >-
+    {{ tc_kubectl }} -n {{ tc_ns }} get pods -o
+    jsonpath='{range .items[*]}{.metadata.labels.app}{" "}{.status.phase}{" "}{.status.containerStatuses[*].ready}{"\n"}{end}'
+  become: "{{ k8s.become }}"
+  register: ve_pods
+  changed_when: false
+
+- name: Each component's pod is Running with every container ready
+  ansible.builtin.set_fact:
+    ve_ready: >-
+      {{ ve_pods.stdout_lines | select('search', ' Running ') | reject('search', 'false')
+         | map('split') | map('first') | list }}
+
+- name: All pods ready
+  ansible.builtin.assert:
+    that: ve_apps | difference(ve_ready) | length == 0
+    fail_msg: "not running and ready: {{ ve_apps | difference(ve_ready) | join(', ') }}"
+    success_msg: "running and ready: {{ ve_apps | join(', ') }}"
+
+# --- NRF ------------------------------------------------------------------------------------------------------------
+- name: The NFs registered at the NRF (its own store)
+  ansible.builtin.command: >-
+    {{ tc_kubectl }} -n {{ tc_ns }} exec mongodb-0 -c mongodb -- mongosh --quiet tossi --eval
+    'db.NfProfile.find({}, {nfType: 1}).toArray().map(p => p.nfType).join(" ")'
+  become: "{{ k8s.become }}"
+  register: ve_nrf
+  changed_when: false
+  until: ve_nfs | reject('equalto', 'nrf') | map('upper') | difference(ve_nrf.stdout.split()) | length == 0
+  retries: 24
+  delay: 5
+  failed_when: false
+
+- name: Every NF is registered
+  ansible.builtin.assert:
+    that: ve_nfs | reject('equalto', 'nrf') | map('upper') | difference(ve_nrf.stdout.split()) | length == 0
+    fail_msg: "not registered at the NRF: {{ ve_nfs | reject('equalto', 'nrf') | map('upper') | difference(ve_nrf.stdout.split()) | join(', ') }} (registered: {{ ve_nrf.stdout }})"
+    success_msg: "registered at the NRF: {{ ve_nrf.stdout.split() | unique | sort | join(' ') }}"
+
+# --- N2 -------------------------------------------------------------------------------------------------------------
+- name: The AMF's SCTP listeners
+  ansible.builtin.command: "{{ tc_kubectl }} -n {{ tc_ns }} exec deploy/amf -- cat /proc/net/sctp/eps"
+  become: "{{ k8s.become }}"
+  register: ve_sctp
+  changed_when: false
+
+- name: The AMF listens on SCTP 38412
+  ansible.builtin.assert:
+    that: ve_sctp.stdout_lines | map('split') | selectattr('5', 'defined') | map(attribute='5') | select('equalto', '38412') | list | length > 0
+    fail_msg: "the AMF does not listen on SCTP 38412: {{ ve_sctp.stdout }}"
+    success_msg: "the AMF listens on SCTP 38412 (N2 at {{ tc_n2_address }}:38412)"
+
+# --- PFCP -----------------------------------------------------------------------------------------------------------
+- name: The SMF's view of the UPF association
+  ansible.builtin.shell: >-
+    {{ tc_kubectl }} -n {{ tc_ns }} logs deploy/smf --since=30m | sed 's/\x1b\[[0-9;]*m//g'
+    | grep -iE 'association (setup )?(response|accepted|success)|associated|PFCP association' | tail -3
+  become: "{{ k8s.become }}"
+  register: ve_pfcp
+  changed_when: false
+  until: ve_pfcp.stdout | trim | length > 0
+  retries: 24
+  delay: 5
+  failed_when: false
+
+- name: The UPF is associated with the SMF
+  ansible.builtin.assert:
+    that: ve_pfcp.stdout | trim | length > 0
+    fail_msg: "no PFCP association between the SMF and the UPF in the SMF's log"
+    success_msg: "PFCP: {{ ve_pfcp.stdout_lines | last }}"
+
+# --- subscribers ----------------------------------------------------------------------------------------------------
+- name: Each subscriber through the store's API
+  ansible.builtin.uri:
+    url: "{{ pv_api }}/api/subscriber/imsi-{{ item.imsi }}"
+    headers: "{{ pv_headers | default({}) }}"
+  loop: "{{ subscribers }}"
+  loop_control: {label: "imsi-{{ item.imsi }}"}
+  register: ve_subs
+  failed_when: >-
+    ve_subs.status != 200 or not (ve_subs.json.AuthenticationSubscription | default(false))
+
+- name: Summary
+  ansible.builtin.debug:
+    msg:
+      - "TOSSI Core is up in namespace {{ tc_ns }}: {{ ve_apps | length }} components"
+      - "user plane: {{ tc_upf_mode }}, N3 {{ upf.access.upf }} (gateway {{ upf.access.gateway }}), N6 {{ upf.core.upf }} (gateway {{ upf.core.gateway }})"
+      - "N2: SCTP {{ tc_n2_address }}:38412   PLMN {{ network.plmn.mcc }}/{{ network.plmn.mnc }} TAC {{ network.tac }} slice {{ network.slice.sst }}/{{ network.slice.sd }}"
+      - "subscribers: {{ subscribers | length }} readable through the store"
