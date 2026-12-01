@@ -53,9 +53,13 @@ network:
       qos: {five_qi: 9, arp: 6, uplink_mbps: 200, downlink_mbps: 1000, traffic_class: platinum}
 
 # the SIMs the core accepts (written into the config store; an existing subscriber is never overwritten)
-subscribers:                        # CHANGE ME: your SIMs' IMSI, K and OPc (K/OPc here are the 3GPP TS 35.208 test set 1)
+subscribers:                        # CHANGE ME: your SIMs' IMSI, K and OPc. Test SIMs only: the first two use the
+                                    # 3GPP TS 35.208 test set 1, the others the TOSSI RAN simulator's UEs (PLMN 00101)
   - {imsi: "001010000000001", key: "465b5ce8b199b49faa5f0a2ee238a6bc", opc: "cd63cb71954a9f4e48a5994e37a02baf", sqn: "000000000020"}
   - {imsi: "001010000000002", key: "465b5ce8b199b49faa5f0a2ee238a6bc", opc: "cd63cb71954a9f4e48a5994e37a02baf", sqn: "000000000020"}
+  - {imsi: "001010100000001", key: "5122250214c33e723a5dd523fc145fc0", opc: "981d464c7c52eb6e5036234984ad0bcf", sqn: "000000000020"}
+  - {imsi: "001010100007487", key: "5122250214c33e723a5dd523fc145fc0", opc: "981d464c7c52eb6e5036234984ad0bcf", sqn: "000000000020"}
+  - {imsi: "001010100007488", key: "5122250214c33e723a5dd523fc145fc0", opc: "981d464c7c52eb6e5036234984ad0bcf", sqn: "000000000020"}
 
 # --- the control plane ---------------------------------------------------------------------------------------------
 amf:
