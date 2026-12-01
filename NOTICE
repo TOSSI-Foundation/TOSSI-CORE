@@ -1,0 +1,10 @@
+TOSSI Core
+Copyright 2026 TOSSI Foundation
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+TOSSI Core brings its network functions together as git submodules (nfs/, libs/). Each submodule is its own
+repository with its own LICENSE or LICENSES/ and NOTICE: several network functions are derived from SD-Core
+(https://github.com/omec-project, Copyright Open Networking Foundation and others) and free5GC
+(https://github.com/free5gc, Copyright free5GC.org), all licensed under the Apache License, Version 2.0. Their
+copyright notices are kept in each repository.
