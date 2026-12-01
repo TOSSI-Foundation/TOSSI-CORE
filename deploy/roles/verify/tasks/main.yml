@@ -42,7 +42,7 @@
 - name: The NFs registered at the NRF (its own store)
   ansible.builtin.command: >-
     {{ tc_kubectl }} -n {{ tc_ns }} exec mongodb-0 -c mongodb -- mongosh --quiet tossi --eval
-    'db.NfProfile.find({}, {nfType: 1}).toArray().map(p => p.nfType).join(" ")'
+    'db.NfProfile.find({}, {nftype: 1}).toArray().map(p => p.nftype).join(" ")'
   become: "{{ k8s.become }}"
   register: ve_nrf
   changed_when: false

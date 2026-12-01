@@ -140,18 +140,18 @@
 - name: Write each device group that differs
   vars:
     have: "{{ pv_dg.results[idx].json | default({}) if pv_dg.results[idx].status == 200 else {} }}"
-    q: "{{ item.qos | default({}) }}"
-    fiveqi: "{{ q.five_qi | default(9) | int }}"
+    dnn_qos: "{{ item.qos | default({}) }}"
+    fiveqi: "{{ dnn_qos.five_qi | default(9) | int }}"
     # one Jinja expression, so the numbers reach the store as JSON numbers (a "{{ x | int }}" inside a YAML dict stays text)
     ide: >-
       {{ {'dnn': item.name, 'ue-ip-pool': item.ue_pool,
           'dns-primary': network.dns[0] | default(''), 'dns-secondary': network.dns[1] | default(''),
           'mtu': network.mtu | int,
-          'ue-dnn-qos': {'dnn-mbr-uplink': (q.uplink_mbps | default(200) | int) * 1000000,
-                         'dnn-mbr-downlink': (q.downlink_mbps | default(1000) | int) * 1000000,
+          'ue-dnn-qos': {'dnn-mbr-uplink': (dnn_qos.uplink_mbps | default(200) | int) * 1000000,
+                         'dnn-mbr-downlink': (dnn_qos.downlink_mbps | default(1000) | int) * 1000000,
                          'bitrate-unit': 'bps',
-                         'traffic-class': {'name': q.traffic_class | default('platinum'),
-                                           'arp': q.arp | default(6) | int,
+                         'traffic-class': {'name': dnn_qos.traffic_class | default('platinum'),
+                                           'arp': dnn_qos.arp | default(6) | int,
                                            'pdb': {1: 100, 2: 150, 5: 100, 7: 100}.get(fiveqi | int, 300),
                                            'pelr': {1: 2, 2: 3, 7: 3}.get(fiveqi | int, 6),
                                            'qci': fiveqi | int}}} }}
