@@ -102,6 +102,7 @@ mcx:
 upf:
   type: bess              # bess | eupf
   ran_subnet: 172.20.0.0/16
+  host_ip: ""                 # this server's address: routed via access too (a gNB on host networking)
   access: {gateway: 192.168.252.1, address: 192.168.252.3/24}
   core: {gateway: 192.168.250.1, address: 192.168.250.3/24}
   macvlan_parent: eth0    # af_packet and eUPF generic: the host NIC the two macvlans hang off

@@ -138,6 +138,10 @@ spec:
           args:
             - |
               ip route replace {{ $u.ran_subnet }} via {{ $u.access.gateway }}
+              # a gNB on this server with host networking sends N3 from the server's own address
+{{- if $u.host_ip }}
+              ip route replace {{ $u.host_ip }}/32 via {{ $u.access.gateway }}
+{{- end }}
               ip route replace default via {{ $u.core.gateway }} metric 110
               iptables -I OUTPUT -p icmp --icmp-type port-unreachable -j DROP
           securityContext: {capabilities: {add: [NET_ADMIN]}}
@@ -270,6 +274,9 @@ spec:
               # the gNBs through the access gateway; the phones' traffic (source in a UE pool) out of the core
               # gateway in its own table, so PFCP with the SMF stays on the cluster network
               ip route replace {{ $u.ran_subnet }} via {{ $u.access.gateway }} dev access
+{{- if $u.host_ip }}
+              ip route replace {{ $u.host_ip }}/32 via {{ $u.access.gateway }} dev access
+{{- end }}
               ip route replace default via {{ $u.core.gateway }} dev core table 100
 {{- range $pools }}
               ip rule list | grep -q "from {{ . }} lookup 100" || ip rule add from {{ . }} lookup 100 priority 100

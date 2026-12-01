@@ -64,6 +64,7 @@
       upf:
         type: "{{ upf.type }}"
         ran_subnet: "{{ upf.ran_subnet }}"
+        host_ip: "{{ tc_host_ip }}"            # a gNB here on host networking: N3 from this address
         access: {gateway: "{{ upf.access.gateway }}", address: "{{ upf.access.upf }}/{{ tc_access_prefix }}"}
         core: {gateway: "{{ upf.core.gateway }}", address: "{{ upf.core.upf }}/{{ tc_core_prefix }}"}
         macvlan_parent: "{{ tc_parent }}"
