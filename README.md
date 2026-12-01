@@ -111,9 +111,19 @@ any server you connect.
 ```bash
 git clone https://github.com/TOSSI-Foundation/TOSSI-DEPLOY
 cd TOSSI-DEPLOY
-./tossi preflight        # checks the server, changes nothing
-./tossi install --core   # Kubernetes, TOSSI NMS, the core's agents and its Deployment Agent
+./tossi install
 ```
+
+`./tossi install` installs the platform with every product's agents (core, RAN, SMO). To install only what the core
+needs:
+
+```bash
+./tossi install --core
+```
+
+`--core` installs Kubernetes, TOSSI NMS, the Tossi ANAF agents and the core's Deployment Agent, and leaves out the RAN
+and SMO agents (add them later with `./tossi add --ran` or `./tossi add --smo`). `./tossi preflight` checks the server
+first without changing anything.
 
 If sudo asks for a password, export it first (read from the environment, never written to disk):
 
