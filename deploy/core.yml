@@ -27,13 +27,15 @@
 
 - name: Remove TOSSI Core
   hosts: core
-  gather_facts: true
-  gather_subset: [network]
+  gather_facts: false
   vars_files:
     - vars/core.yml
   vars:
     deploy_dir: "{{ playbook_dir }}"
   tasks:
+    - name: This server's facts
+      ansible.builtin.setup: {gather_subset: [network]}
+      tags: [never, remove]
     - name: The settings
       ansible.builtin.import_tasks: settings.yml
       tags: [never, remove]
