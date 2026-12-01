@@ -90,6 +90,31 @@
     success_msg: "PFCP: {{ ve_pfcp.stdout_lines | last }}"
 
 # --- subscribers ----------------------------------------------------------------------------------------------------
+# make status runs verify alone: find the store and sign in here when provision did not run first
+- name: The store's address (when provision did not run)
+  ansible.builtin.command: "{{ tc_kubectl }} -n {{ tc_ns }} get service webui -o jsonpath={.spec.clusterIP}"
+  become: "{{ k8s.become }}"
+  register: ve_ip
+  changed_when: false
+  when: pv_api is not defined
+
+- name: Sign in to the store (when provision did not run)
+  ansible.builtin.uri:
+    url: "http://{{ ve_ip.stdout }}:5000/login"
+    method: POST
+    body_format: json
+    body: {username: "{{ store.admin_user }}", password: "{{ store.admin_password }}"}
+  register: ve_login
+  no_log: true
+  when: pv_api is not defined and store.authentication | bool
+
+- name: The store's API and session
+  ansible.builtin.set_fact:
+    pv_api: "http://{{ ve_ip.stdout }}:5000"
+    pv_headers: "{{ {'Authorization': 'Bearer ' ~ ve_login.json.token} if (store.authentication | bool) else {} }}"
+  no_log: true
+  when: pv_api is not defined
+
 - name: Each subscriber through the store's API
   ansible.builtin.uri:
     url: "{{ pv_api }}/api/subscriber/imsi-{{ item.imsi }}"
