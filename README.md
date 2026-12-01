@@ -155,35 +155,109 @@ Then:
 
 ## Option 2: deploy by hand, without the agents
 
-The `deploy/` folder installs the whole TOSSI Core with Ansible and its own Helm chart: every network function (NRF,
-AMF, SMF, AUSF, UDM, UDR, PCF, NSSF, NEF, NWDAF, LMF, SenF, MCX), the UPF, the configuration store, MongoDB and Kafka.
-No NMS and no agents. It needs a Kubernetes cluster with Helm and Multus, and `ansible-core` (`pip install ansible-core`).
+The `deploy/` folder installs the whole TOSSI Core with one command: Ansible playbooks and the core's own Helm chart,
+every setting in one YAML file. It runs every network function (NRF, AMF, SMF, AUSF, UDM, UDR, PCF, NSSF, NEF, NWDAF,
+LMF, SenF, MCX), the UPF, the configuration store, MongoDB and Kafka. No NMS and no agents.
+
+**You need:** a Kubernetes cluster (any distribution) with Helm and Multus, the SCTP kernel module, and
+`ansible-core` on the server (`pip install --user ansible-core`). Keep the disk under 80% full: above 85% Kubernetes
+deletes unused images and every install downloads them again.
+
+### Step 1: get the code
 
 ```bash
 git clone --recurse-submodules https://github.com/TOSSI-Foundation/TOSSI-CORE
 cd TOSSI-CORE/deploy
 ```
 
-Set your values in `vars/core.yml` (the ones to change are marked `# CHANGE ME`: kubeconfig, PLMN, tracking area,
-slice, UE pool, subscribers, UPF mode and subnets). Then:
+Every command below runs in this folder.
+
+### Step 2: set your values
+
+Edit `vars/core.yml`. Every value has a working default; the ones a real site sets are marked `# CHANGE ME`:
+
+| Setting | What it is | Default |
+|---|---|---|
+| `k8s.kubeconfig`, `k8s.become` | your cluster's kubeconfig; `become: true` when only root reads it (RKE2, K3s) | `~/.kube/config` |
+| `network.plmn`, `network.tac`, `network.slice` | PLMN, tracking area and slice; your gNBs and SIMs use the same | 001/01, TAC 1, SST 1 / SD 010203 |
+| `network.dnns` | data networks and their UE address pools | `internet`, 172.250.0.0/16 |
+| `subscribers` | your SIMs: IMSI, K, OPc | test SIMs (below) |
+| `upf.type` and its mode | the user plane (table below) | BESS `af_packet` |
+| `upf.access`, `upf.core` | two small networks between the UPF and this server; both must be free on your LAN | 192.168.252.0/24, 192.168.250.0/24 |
+| `upf.ran_subnet` | where your gNBs' N3 addresses are | 172.20.0.0/16 |
+| `upf.macvlan.parent` | the NIC the UPF's macvlans sit on | the default-route NIC |
+| `store.admin_password` | the configuration store's first account | change it |
+| `log_level`, `log_color` | `info` or `debug`; coloured lines in `kubectl logs` | `info`, on |
+
+### Step 3: install
 
 ```bash
-make install     # install the whole core
-make status      # check every part is up
-make remove      # remove everything
+make install
 ```
 
-Run `make install` again after any change to `vars/core.yml`; it only changes what differs.
+It checks the server first (cluster, Helm, Multus, SCTP, free subnets and ports), downloads the images, sets up the
+UPF's host network, installs the chart, writes the PLMN, slices, data networks and subscribers into the core, and
+checks the result. It ends with a summary like this:
 
-**UPF modes** (`upf.type` in `vars/core.yml`):
+```
+TOSSI Core is up in namespace tossi-core: 17 components
+user plane: bess-af_packet, N3 192.168.252.3 (gateway 192.168.252.1), N6 192.168.250.3 (gateway 192.168.250.1)
+N2: SCTP <server address>:38412   PLMN 001/01 TAC 1 slice 1/010203
+subscribers: 5 readable through the store
+```
+
+### Step 4: check at any time
+
+```bash
+make status
+```
+
+Every pod running, every network function registered at the NRF, the AMF listening on SCTP 38412, the UPF associated
+with the SMF over PFCP, and every subscriber readable.
+
+### Step 5: connect a gNB
+
+Set in the gNB:
+
+| gNB setting | Value |
+|---|---|
+| AMF (N2) | the server's address, SCTP port 38412 (the `N2:` line of the summary) |
+| PLMN, TAC, slice, DNN | the same as `vars/core.yml` |
+| UPF (N3, GTP-U) | the UPF's access address (the `N3` in the summary) |
+
+- **A gNB on the same server** (host networking) works as it is: the UPF routes the server's own address back to it.
+- **A gNB on another server:** put its N3 subnet in `upf.ran_subnet`, and on the gNB's server add a route to the
+  access subnet through this server (`ip route add 192.168.252.0/24 via <this server>`).
+
+**Test SIMs.** The defaults hold five test SIMs, so a UE simulator attaches at once: `001010000000001` and
+`001010000000002` (3GPP TS 35.208 test set 1), and `001010100000001`, `001010100007487`, `001010100007488` (the TOSSI RAN
+simulator's UEs). Replace them with your own SIMs on a real network.
+
+### Change a setting
+
+Edit `vars/core.yml` and run `make install` again: it changes only what differs. A new subscriber is added; an
+existing one is never overwritten.
+
+### Remove
+
+```bash
+make remove
+```
+
+Removes the release, the namespace, the data folders and the UPF's host network (gateways, routes, NAT). Kubernetes
+and anything else on the server stay as they are.
+
+### UPF modes
 
 | `upf.type` | mode setting | needs |
 |---|---|---|
 | `bess` | `bess.mode: af_packet` (default) | any NIC (two macvlans) |
-| `bess` | `bess.mode: af_xdp` | two whole NICs (`whole_nics`) |
+| `bess` | `bess.mode: af_xdp` | two whole NICs (`upf.whole_nics`) |
 | `bess` | `bess.mode: dpdk` | SR-IOV VFs bound to vfio-pci, 1 GiB hugepages |
 | `eupf` | `eupf.attach: generic` | any NIC (two macvlans) |
 | `eupf` | `eupf.attach: native` | two whole NICs with native XDP |
+
+To switch, change the setting and run `make install` again.
 
 ---
 
@@ -191,7 +265,8 @@ Run `make install` again after any change to `vars/core.yml`; it only changes wh
 
 Point the gNB's N2 at the AMF (SCTP port 38412 on the core server's address) with the same PLMN, tracking area and
 slice as the core. Its N3 (GTP-U) goes to the UPF's access address, which the deployment shows when it ends. A gNB on
-another server works the same way: the Deployment Agent sets the N3 routes in both directions.
+another server works the same way: with Option 1 the Deployment Agent sets the N3 routes in both directions; with
+Option 2 see its Step 5.
 
 ---
 
