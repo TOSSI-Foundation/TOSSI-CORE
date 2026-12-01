@@ -281,7 +281,7 @@ spec:
 {{- range $pools }}
               ip rule list | grep -q "from {{ . }} lookup 100" || ip rule add from {{ . }} lookup 100 priority 100
 {{- end }}
-              export TOSSI_LOG_COLOR=always
+              export TOSSI_LOG_COLOR={{ ternary "always" "never" $.Values.log_color }}
               exec /app/bin/eupf --iface access --iface core --attach {{ $u.eupf.attach }} \
                 --paddr :8805 --nodeid "$pod_ip" --n3addr {{ $accessIp }} --loglvl {{ .Values.log_level }} \
                 --hbretries 4294967295 --hbinterval 60 --ftup --teidpool 65535

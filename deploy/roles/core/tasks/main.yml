@@ -29,6 +29,7 @@
     co_values:
       images: "{{ images }}"
       log_level: "{{ log_level }}"
+      log_color: "{{ log_color | default(true) | bool }}"
       network:
         plmn: {mcc: "{{ network.plmn.mcc | string }}", mnc: "{{ network.plmn.mnc | string }}"}
         tac: "{{ network.tac | int }}"

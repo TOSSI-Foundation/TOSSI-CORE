@@ -38,6 +38,7 @@ images:
   kafka: docker.io/bitnamilegacy/kafka:4.0.0-debian-12-r10
 
 log_level: info               # info: events only; debug: every request and heartbeat
+log_color: true               # coloured log lines in kubectl logs (false: plain text, for log collectors)
 
 # --- the network ---------------------------------------------------------------------------------------------------
 network:

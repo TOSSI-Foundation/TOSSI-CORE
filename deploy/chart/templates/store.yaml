@@ -65,6 +65,7 @@ spec:
           # the image's own entrypoint: webconsole -cfg /config/webuicfg.yaml
           env:
             - {name: GIN_MODE, value: release}
+            - {name: TOSSI_LOG_COLOR, value: {{ ternary "always" "never" $.Values.log_color | quote }}}
           ports:
             - {containerPort: 5000, name: api}
             - {containerPort: 5001, name: nfconfig}

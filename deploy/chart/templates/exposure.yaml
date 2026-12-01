@@ -70,6 +70,7 @@ spec:
           args: ["-c", "./config/nefcfg.yaml"]
           env:
             - {name: GIN_MODE, value: release}
+            - {name: TOSSI_LOG_COLOR, value: {{ ternary "always" "never" $.Values.log_color | quote }}}
             - {name: SSL_CERT_FILE, value: /tossi/cert/ca.crt}
           ports: [{name: sbi, containerPort: 29505}]
           {{- include "tossi.tcpProbes" 29505 | nindent 10 }}
@@ -169,6 +170,8 @@ spec:
           image: {{ .Values.images.senf }}
           imagePullPolicy: {{ .Values.images.pull_policy }}
           args: ["-config", "/etc/senf/senfcfg.yaml"]
+          env:
+            - {name: TOSSI_LOG_COLOR, value: {{ ternary "always" "never" $.Values.log_color | quote }}}
           ports:
             - {name: sbi, containerPort: 29545}
             - {name: metrics, containerPort: 9089}
@@ -275,6 +278,8 @@ spec:
           image: {{ .Values.images.mcx }}
           imagePullPolicy: {{ .Values.images.pull_policy }}
           args: ["-cfg", "/etc/mcx/mcxcfg.yaml"]
+          env:
+            - {name: TOSSI_LOG_COLOR, value: {{ ternary "always" "never" $.Values.log_color | quote }}}
           ports:
             - {name: sip-ims, containerPort: 5070, protocol: UDP}
             - {name: sip-tls, containerPort: 5071, protocol: TCP}

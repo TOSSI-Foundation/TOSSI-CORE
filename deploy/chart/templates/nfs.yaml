@@ -113,6 +113,7 @@ spec:
 {{- end }}
           env:
             - {name: GIN_MODE, value: release}
+            - {name: TOSSI_LOG_COLOR, value: {{ ternary "always" "never" $.Values.log_color | quote }}}
             - {name: GOTRACEBACK, value: crash}
             - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
 {{- if eq $n "smf" }}
