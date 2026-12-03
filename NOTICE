@@ -1,0 +1,12 @@
+TOSSI Core
+Copyright 2026 coRAN LABS Private Limited
+Copyright 2026 TOSSI Foundation
+
+TOSSI Core is derived from Aether SD-Core (https://github.com/omec-project) and free5GC
+(https://www.free5gc.org/), Apache-2.0, with the user plane from the SD-Core UPF and BESS
+(Apache-2.0, BSD-3-Clause) and eUPF by Edgecom LLC (Apache-2.0). Each network function's
+repository keeps the upstream copyright notices and its own NOTICE file.
+
+TOSSI Core is not affiliated with or endorsed by the Linux Foundation, the Open
+Networking Foundation, the Aether project, Intel, Canonical, free5GC or Edgecom.
+Their names are used only to say where the code comes from.
