@@ -324,7 +324,7 @@ its own repository, then move its submodule here. Each network function's reposi
 
 Apache License 2.0, see [LICENSE](LICENSE). Each network function's repository carries its own licence files.
 
-TOSSI Core is developed by coRAN LABS Private Limited and the TOSSI Foundation. It is derived from
+TOSSI Core is developed by the TOSSI Foundation. It is derived from
 [Aether SD-Core](https://github.com/omec-project) and [free5GC](https://www.free5gc.org/) (Apache-2.0),
 with the user plane from SD-Core UPF / BESS (Apache-2.0 / BSD-3-Clause) and
 [eUPF by Edgecom LLC](https://github.com/edgecomllc/eupf) (Apache-2.0). The upstream copyright

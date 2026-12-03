@@ -1,4 +1,3 @@
-# SPDX-FileCopyrightText: 2026 coRAN LABS Private Limited
 # SPDX-FileCopyrightText: 2026 TOSSI Foundation
 # SPDX-License-Identifier: Apache-2.0
 """Small filters the TOSSI Core playbook needs, on the Python standard library only (no netaddr on the server)."""
