@@ -1,31 +1,40 @@
-# TOSSI Core
+<!-- SPDX-FileCopyrightText: 2026 TOSSI Foundation -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 
-**An open, agent-operated 5G standalone core from the TOSSI Foundation.**
+<p align="center">
+  <img src="docs/images/tossi_logo.webp" width="96" alt="TOSSI logo">
+</p>
 
-TOSSI Core is a complete 5G standalone (SA) core network: every network function from AMF to UPF, plus positioning
-(LMF), sensing (SenF) and mission-critical services (MCX). It is built to be run by software agents: the **Tossi ANAF**
-agents (Autonomous Network Agentic Framework) deploy it, watch it, repair it and change it from an operator's intent,
-while every network function stays a plain, standard 3GPP function that also runs on its own.
+<h1 align="center">TOSSI Core</h1>
 
-This repository is the umbrella of the core: it brings every network function together at matching versions, as git
-submodules, so one checkout builds the whole core.
+<p align="center">
+  The 5G standalone core of TOSSI: every network function at matching versions, in one checkout.
+</p>
 
----
+<p align="center">
+  <a href="https://github.com/TOSSI-Foundation/TOSSI-CORE"><b>Source code</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://tossi.org/docs/">Documentation</a>
+  &nbsp;·&nbsp;
+  <a href="#deploy-by-hand">Deploy by hand</a>
+  &nbsp;·&nbsp;
+  <a href="#build-from-source">Build from source</a>
+</p>
 
-## Contents
+## Overview
 
-- [What is inside](#what-is-inside)
-- [How it fits together](#how-it-fits-together)
-- [Requirements](#requirements)
-- [Option 1: deploy with TOSSI-DEPLOY (recommended)](#option-1-deploy-with-tossi-deploy-recommended)
-- [Option 2: deploy by hand, without the agents](#option-2-deploy-by-hand-without-the-agents)
-- [Connecting a gNB](#connecting-a-gnb)
-- [The agents (Tossi ANAF)](#the-agents-tossi-anaf)
-- [Related repositories](#related-repositories)
-- [Developing](#developing)
-- [Licence](#licence)
+TOSSI Core is a 5G standalone (SA) core network: every network function from AMF to UPF, plus positioning (LMF),
+sensing (SenF) and mission critical services (MCX). It can be run by the Tossi ANAF agents (Autonomous Network
+Agentic Framework), which deploy, watch and repair it. Every network function is still a standard 3GPP function
+that also runs without the agents.
 
----
+This repository is the umbrella of the core. It ties the network function repositories together as git submodules,
+each pinned to the commit this repository was released with, and a Go workspace (`go.work`) builds them against one
+copy of the shared library. It also holds `deploy/`, which installs the whole core without the agents, and
+`pod-init/`, the init container of the network functions' pods.
+
+TOSSI Core is based on Aether SD-Core (Open Networking Foundation), which is derived from free5GC, with the user plane
+from the SD-Core UPF and BESS, and eUPF by Edgecom LLC.
 
 ## What is inside
 
@@ -45,21 +54,16 @@ submodules, so one checkout builds the whole core.
 | `nfs/nwdaf` | [tossi-nwdaf](https://github.com/TOSSI-Foundation/tossi-nwdaf) | Network Data Analytics Function |
 | `nfs/lmf` | [tossi-lmf](https://github.com/TOSSI-Foundation/tossi-lmf) | Location Management Function (UE positioning) |
 | `nfs/senf` | [tossi-senf](https://github.com/TOSSI-Foundation/tossi-senf) | Sensing Function |
-| `nfs/mcx` | [tossi-mcx](https://github.com/TOSSI-Foundation/tossi-mcx) | Mission-critical push-to-talk, data and video (MCPTT, MCData, MCVideo) |
+| `nfs/mcx` | [tossi-mcx](https://github.com/TOSSI-Foundation/tossi-mcx) | Mission critical push-to-talk, data and video (MCPTT, MCData, MCVideo) |
 | `libs/tossi-libs` | [tossi-libs](https://github.com/TOSSI-Foundation/tossi-libs) | Shared Go libraries: OpenAPI models, NAS, NGAP, logging |
-| `pod-init/` | this repository | The init container of the network functions' pods |
+| `pod-init/` | this repository | Init container image of the network functions' pods (`bind-tools`) |
 | `deploy/` | this repository | TOSSI Core without the agents: `make install` |
 
-Every submodule is pinned to the commit this repository was released with.
+**User plane.** The BESS UPF runs in `af_packet` mode (any NIC, the default), `af_xdp` mode, or DPDK mode (hugepages
+and a DPDK-capable NIC). The eUPF is an eBPF/XDP user plane.
 
-**User plane choices.** The BESS UPF runs in `af_packet` mode (any NIC, the default), `af_xdp` mode, or DPDK mode
-(hugepages and a DPDK-capable NIC). The eUPF is an eBPF/XDP user plane. The deployment picks a mode the server can run
-and the subnets its network leaves free.
-
-**Around the core.** MongoDB (subscriber and session data) and Kafka (analytics events) run beside the network
-functions. IMS voice (Kamailio CSCFs with SETU) can be deployed with the core as an option.
-
----
+**Around the core.** MongoDB (subscriber and session data) and Kafka (analytics events for the NWDAF) run beside the
+network functions.
 
 ## How it fits together
 
@@ -67,7 +71,7 @@ functions. IMS voice (Kamailio CSCFs with SETU) can be deployed with the core as
                   operator: TOSSI NMS (web)  ·  intents
                                   │
           ┌───────────────────────┴────────────────────────┐
-          │  Tossi ANAF agents                              │
+          │  Tossi ANAF agents (optional)                   │
           │  Multi-Domain Orchestrator · Agent Registry     │
           │  Orchestration (intents) · Deployment Agent     │
           │  Core Domain Agents: control plane, user plane  │
@@ -82,11 +86,8 @@ functions. IMS voice (Kamailio CSCFs with SETU) can be deployed with the core as
           └──────────────── any 3GPP gNB ──────────────┘
 ```
 
-**TOSSI NMS** is the core's configuration store and the operator's console. Every network function reads its
-configuration from it, and the UDR reads the subscribers from its database. The core always runs with the NMS. The
-agents are optional.
-
----
+The network functions read their configuration from a configuration store: TOSSI NMS when the core is deployed with
+the platform, or the store that `deploy/` installs. The UDR reads the subscribers from its database.
 
 ## Requirements
 
@@ -97,71 +98,31 @@ agents are optional.
 | Disk | 20 GB free | 30 GB free |
 | OS | Ubuntu 22.04 or 24.04 | |
 
-Also: sudo rights, no active host firewall (ufw), IPv6 not disabled. The DPDK user plane needs hugepages and a
-DPDK-capable NIC; the default user plane needs neither. Kubernetes is installed for you if the server has none.
+The DPDK user plane needs hugepages and a DPDK-capable NIC; the default user plane needs neither.
 
----
+## Deploy with the agents
 
-## Option 1: deploy with TOSSI-DEPLOY (recommended)
-
-[TOSSI-DEPLOY](https://github.com/TOSSI-Foundation/TOSSI-DEPLOY) installs the platform on a server with one command:
-Kubernetes, the TOSSI NMS and the Tossi ANAF agents. You then deploy TOSSI Core from the NMS, on this server or on
-any server you connect.
+The TOSSI-DEPLOY installer sets up Kubernetes, TOSSI NMS and the Tossi ANAF agents on a server with one command.
+TOSSI Core is then deployed from the NMS **Deploy** page.
 
 ```bash
-git clone https://github.com/TOSSI-Foundation/TOSSI-DEPLOY
-cd TOSSI-DEPLOY
-./tossi install
+./tossi install --core    # Kubernetes, TOSSI NMS, the agents and the core's Deployment Agent
+./tossi test              # pods, PFCP, N2 and the subscriber API
+./tossi status            # pods, user plane, images and the Deployment Agent's view
 ```
 
-`./tossi install` installs the platform with every product's agents (core, RAN, SMO). To install only what the core
-needs:
+`./tossi install` without `--core` also installs the RAN and SMO agents. `./tossi preflight` checks the server
+without changing anything. See the TOSSI-DEPLOY README for the full steps.
 
-```bash
-./tossi install --core
-```
+## Deploy by hand
 
-`--core` installs Kubernetes, TOSSI NMS, the Tossi ANAF agents and the core's Deployment Agent, and leaves out the RAN
-and SMO agents (add them later with `./tossi add --ran` or `./tossi add --smo`). `./tossi preflight` checks the server
-first without changing anything.
+The `deploy/` folder installs the whole TOSSI Core without the NMS and the agents: Ansible playbooks and the core's own
+Helm chart (`deploy/chart`), with every setting in `deploy/vars/core.yml`. It runs the NRF, AMF, SMF, AUSF, UDM, UDR,
+PCF, NSSF, NEF, NWDAF, LMF, SenF, MCX, the UPF, the configuration store, MongoDB and Kafka.
 
-If sudo asks for a password, export it first (read from the environment, never written to disk):
-
-```bash
-export TOSSI_SUDO_PASS='<sudo password>'
-```
-
-Then:
-
-1. Open `http://<server>:5000` and create your account. The first account is the administrator.
-2. Open **Deploy**. Pick the server, the PLMN, the subscribers, the data networks and the user plane, and deploy
-   **TOSSI CORE**. The Deployment Agent checks the server, sets up the user plane network, installs the core and
-   shows every step in the page.
-3. Check the core:
-
-   ```bash
-   ./tossi test      # pods, PFCP, N2 and the subscriber API
-   ./tossi status    # pods, user plane, images and the Deployment Agent's view
-   ```
-
-**Remove.** Destroy the core from the NMS Deploy page, then remove the platform:
-
-```bash
-./tossi uninstall --with-stacks          # the NMS and agents (and any core still running)
-./tossi uninstall --with-stacks --all    # also Kubernetes and every TOSSI setting on this server
-```
-
----
-
-## Option 2: deploy by hand, without the agents
-
-The `deploy/` folder installs the whole TOSSI Core with one command: Ansible playbooks and the core's own Helm chart,
-every setting in one YAML file. It runs every network function (NRF, AMF, SMF, AUSF, UDM, UDR, PCF, NSSF, NEF, NWDAF,
-LMF, SenF, MCX), the UPF, the configuration store, MongoDB and Kafka. No NMS and no agents.
-
-**You need:** a Kubernetes cluster (any distribution) with Helm and Multus, the SCTP kernel module, and
-`ansible-core` on the server (`pip install --user ansible-core`). Keep the disk under 80% full: above 85% Kubernetes
-deletes unused images and every install downloads them again.
+**You need:** a Kubernetes cluster with Helm and Multus, the SCTP kernel module, and `ansible-core`
+(`pip install --user ansible-core`). Keep the disk under 80% full: above 85% Kubernetes deletes unused images and
+every install downloads them again.
 
 ### Step 1: get the code
 
@@ -170,86 +131,43 @@ git clone --recurse-submodules https://github.com/TOSSI-Foundation/TOSSI-CORE
 cd TOSSI-CORE/deploy
 ```
 
-Every command below runs in this folder.
-
 ### Step 2: set your values
 
 Edit `vars/core.yml`. Every value has a working default; the ones a real site sets are marked `# CHANGE ME`:
 
 | Setting | What it is | Default |
 |---|---|---|
-| `k8s.kubeconfig`, `k8s.become` | your cluster's kubeconfig; `become: true` when only root reads it (RKE2, K3s) | `~/.kube/config` |
-| `network.plmn`, `network.tac`, `network.slice` | PLMN, tracking area and slice; your gNBs and SIMs use the same | 001/01, TAC 1, SST 1 / SD 010203 |
+| `k8s.kubeconfig`, `k8s.become` | the cluster's kubeconfig; `become: true` when only root reads it (RKE2, K3s) | `~/.kube/config` |
+| `network.plmn`, `network.tac`, `network.slice` | PLMN, tracking area and slice; gNBs and SIMs use the same | 001/01, TAC 1, SST 1 / SD 010203 |
 | `network.dnns` | data networks and their UE address pools | `internet`, 172.250.0.0/16 |
-| `subscribers` | your SIMs: IMSI, K, OPc | test SIMs (below) |
+| `subscribers` | SIMs: IMSI, K, OPc | test SIMs (below) |
 | `upf.type` and its mode | the user plane (table below) | BESS `af_packet` |
-| `upf.access`, `upf.core` | two small networks between the UPF and this server; both must be free on your LAN | 192.168.252.0/24, 192.168.250.0/24 |
-| `upf.ran_subnet` | where your gNBs' N3 addresses are | 172.20.0.0/16 |
+| `upf.access`, `upf.core` | two small networks between the UPF and this server; both must be free | 192.168.252.0/24, 192.168.250.0/24 |
+| `upf.ran_subnet` | where the gNBs' N3 addresses are | 172.20.0.0/16 |
 | `upf.macvlan.parent` | the NIC the UPF's macvlans sit on | the default-route NIC |
 | `store.admin_password` | the configuration store's first account | change it |
 | `log_level`, `log_color` | `info` or `debug`; coloured lines in `kubectl logs` | `info`, on |
 
-### Step 3: install
+**Test SIMs.** The defaults hold five test SIMs: `001010000000001` and `001010000000002` (3GPP TS 35.208 test set 1),
+and `001010100000001`, `001010100007487`, `001010100007488` (the TOSSI RAN simulator's UEs). Replace them on a real
+network.
+
+### Step 3: install, check, remove
 
 ```bash
-make install
+make install   # install the whole core; run again after changing vars/core.yml
+make status    # pods, NRF registrations, AMF on SCTP 38412, PFCP association, subscribers
+make remove    # the release, the namespace, the data folders and the UPF's host network
 ```
 
-It checks the server first (cluster, Helm, Multus, SCTP, free subnets and ports), downloads the images, sets up the
-UPF's host network, installs the chart, writes the PLMN, slices, data networks and subscribers into the core, and
-checks the result. It ends with a summary like this:
-
-```
-TOSSI Core is up in namespace tossi-core: 17 components
-user plane: bess-af_packet, N3 192.168.252.3 (gateway 192.168.252.1), N6 192.168.250.3 (gateway 192.168.250.1)
-N2: SCTP <server address>:38412   PLMN 001/01 TAC 1 slice 1/010203
-subscribers: 5 readable through the store
-```
-
-### Step 4: check at any time
-
-```bash
-make status
-```
-
-Every pod running, every network function registered at the NRF, the AMF listening on SCTP 38412, the UPF associated
-with the SMF over PFCP, and every subscriber readable.
-
-### Step 5: connect a gNB
-
-Set in the gNB:
-
-| gNB setting | Value |
-|---|---|
-| AMF (N2) | the server's address, SCTP port 38412 (the `N2:` line of the summary) |
-| PLMN, TAC, slice, DNN | the same as `vars/core.yml` |
-| UPF (N3, GTP-U) | the UPF's access address (the `N3` in the summary) |
-
-- **A gNB on the same server** (host networking) works as it is: the UPF routes the server's own address back to it.
-- **A gNB on another server:** put its N3 subnet in `upf.ran_subnet`, and on the gNB's server add a route to the
-  access subnet through this server (`ip route add 192.168.252.0/24 via <this server>`).
-
-**Test SIMs.** The defaults hold five test SIMs, so a UE simulator attaches at once: `001010000000001` and
-`001010000000002` (3GPP TS 35.208 test set 1), and `001010100000001`, `001010100007487`, `001010100007488` (the TOSSI RAN
-simulator's UEs). Replace them with your own SIMs on a real network.
-
-### Change a setting
-
-Edit `vars/core.yml` and run `make install` again: it changes only what differs. A new subscriber is added; an
-existing one is never overwritten.
-
-### Remove
-
-```bash
-make remove
-```
-
-Removes the release, the namespace, the data folders and the UPF's host network (gateways, routes, NAT). Kubernetes
-and anything else on the server stay as they are.
+`make install` checks the server first (cluster, Helm, Multus, SCTP, free subnets and ports), pulls the images, sets up
+the UPF's host network, installs the chart, writes the PLMN, slices, data networks and subscribers, and checks the
+result. Running it again changes only what differs: a new subscriber is added, an existing one is never overwritten.
+`make remove` leaves Kubernetes and the rest of the server as they are.
 
 ### UPF modes
 
-| `upf.type` | mode setting | needs |
+| `upf.type` | Mode setting | Needs |
 |---|---|---|
 | `bess` | `bess.mode: af_packet` (default) | any NIC (two macvlans) |
 | `bess` | `bess.mode: af_xdp` | two whole NICs (`upf.whole_nics`) |
@@ -257,56 +175,19 @@ and anything else on the server stay as they are.
 | `eupf` | `eupf.attach: generic` | any NIC (two macvlans) |
 | `eupf` | `eupf.attach: native` | two whole NICs with native XDP |
 
-To switch, change the setting and run `make install` again.
-
----
-
 ## Connecting a gNB
 
-Point the gNB's N2 at the AMF (SCTP port 38412 on the core server's address) with the same PLMN, tracking area and
-slice as the core. Its N3 (GTP-U) goes to the UPF's access address, which the deployment shows when it ends. A gNB on
-another server works the same way: with Option 1 the Deployment Agent sets the N3 routes in both directions; with
-Option 2 see its Step 5.
-
----
-
-## The agents (Tossi ANAF)
-
-Tossi ANAF runs TOSSI Core as a team of agents. Each agent watches what it owns, finds the cause of a fault, and acts
-with a lease so that two agents never change the same thing at once. Every action is recorded.
-
-| Agent | What it does |
+| gNB setting | Value |
 |---|---|
-| **Deployment Agent** | Checks a server, prepares its user plane network, installs and upgrades the core, takes back what a failed step changed |
-| **Core control-plane agent** | Watches the AMF, SMF, NRF and the other control-plane functions: registrations, sessions, heartbeats; repairs them |
-| **Core user-plane agent** | Watches the UPF: PFCP associations, N3/N6 paths, routes and NAT; repairs the data path |
-| **Infrastructure agent** | Watches each server: nodes, pods, network interfaces, clocks |
-| **Multi-Domain Orchestrator** | Sees the whole network, decides which agent acts on an incident, runs operator intents |
-| **Agent Registry and Orchestration** | Where agents announce their skills, and where an intent becomes a plan of agent steps |
+| AMF (N2) | the server's address, SCTP port 38412 |
+| PLMN, TAC, slice, DNN | the same as the core |
+| UPF (N3, GTP-U) | the UPF's access address (`upf.access.upf`, default 192.168.252.3) |
 
-**Operator intents.** An operator can ask in plain words ("add a data network for cameras", "connect this gNB to the
-core"). The orchestration reads the intent, plans it as steps of the agents' skills, shows the plan, and runs a step that
-changes the network only after the operator approves it.
+A gNB on the same server with host networking works as it is. For a gNB on another server, put its N3 subnet in
+`upf.ran_subnet`, and on the gNB's server add a route to the access subnet through this server
+(`ip route add 192.168.252.0/24 via <this server>`). With the agents, the Deployment Agent sets these routes.
 
-**Self-healing.** When a network function fails, the agent that owns it finds the cause from logs, metrics and the
-network's state, picks a fix from what it has learned and from the operator's runbooks, applies it under a lease, and
-checks that the service is back.
-
----
-
-## Related repositories
-
-| Repository | What it is |
-|---|---|
-| [TOSSI-DEPLOY](https://github.com/TOSSI-Foundation/TOSSI-DEPLOY) | The installer: `./tossi`, the release steps (Ansible), the image pins (`release.yaml`) |
-| [TOSSI-ANAF](https://github.com/TOSSI-Foundation/TOSSI-ANAF) | The agents: Deployment Agent, core control- and user-plane agents, infrastructure agent, Multi-Domain Orchestrator |
-| [tossi-anaf-registry](https://github.com/TOSSI-Foundation/tossi-anaf-registry) | The Agent Registry |
-| [tossi-anaf-orchestration](https://github.com/TOSSI-Foundation/tossi-anaf-orchestration) | The orchestration: from an intent to a plan of agent steps |
-| [tossi-nms](https://github.com/TOSSI-Foundation/tossi-nms) | TOSSI NMS: the core's configuration store and the operator's console |
-
----
-
-## Developing
+## Build from source
 
 ```bash
 git clone --recurse-submodules https://github.com/TOSSI-Foundation/TOSSI-CORE
@@ -315,20 +196,46 @@ go work sync      # go.work links every network function to the local libs/tossi
 ```
 
 A change to `libs/tossi-libs` builds against every network function at once. To change one network function, work in
-its own repository, then move its submodule here. Each network function's repository builds its own image; TOSSI-DEPLOY
-(`release.yaml`) pins the images a release installs.
+its own repository, then move its submodule here. Each network function's repository builds its own image.
 
----
+The `pod-init` image is built with `make docker-build` in `pod-init/`.
 
-## Licence
+## Project layout
 
-Apache License 2.0, see [LICENSE](LICENSE). Each network function's repository carries its own licence files.
+```text
+nfs/          the network functions, one git submodule each
+libs/         tossi-libs, the shared Go library (git submodule)
+deploy/       Ansible playbooks, Helm chart and vars/core.yml for a standalone install
+pod-init/     init container image of the network functions' pods
+go.work       Go workspace over every network function and libs/tossi-libs
+```
 
-TOSSI Core is developed by the TOSSI Foundation. It is derived from
-[Aether SD-Core](https://github.com/omec-project) and [free5GC](https://www.free5gc.org/) (Apache-2.0),
-with the user plane from SD-Core UPF / BESS (Apache-2.0 / BSD-3-Clause) and
-[eUPF by Edgecom LLC](https://github.com/edgecomllc/eupf) (Apache-2.0). The upstream copyright
-notices are kept in every file and in each repository's NOTICE file.
+## License
 
-TOSSI Core is not affiliated with or endorsed by the Linux Foundation, the Open Networking Foundation,
-the Aether project, Intel, Canonical, free5GC or Edgecom.
+Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)). Each network function's repository carries
+its own licence files. This repository and the network functions contain code from the projects listed in References;
+their copyright notices are kept in the source files, in [NOTICE](NOTICE) and in each repository's own NOTICE file.
+
+TOSSI Core is not affiliated with or endorsed by the Linux Foundation, the Open Networking Foundation, the Aether
+project, Intel, Canonical, free5GC or Edgecom. Their names are used only to say where the code comes from.
+
+## References
+
+| Project | Use in this repository | Licence |
+|---|---|---|
+| [Aether SD-Core](https://github.com/omec-project) | Upstream of the control plane network functions, the SD-Core UPF and `pod-init/` | Apache-2.0 |
+| [free5GC](https://www.free5gc.org/) | Upstream of SD-Core's control plane network functions | Apache-2.0 |
+| [SD-Core UPF](https://github.com/omec-project/upf) | Upstream of tossi-upf | Apache-2.0 |
+| BESS (Berkeley Extensible Software Switch) | Data plane of tossi-upf | BSD-3-Clause |
+| [eUPF by Edgecom LLC](https://github.com/edgecomllc/eupf) | Upstream of tossi-eupf | Apache-2.0 |
+| [tossi-libs](https://github.com/TOSSI-Foundation/tossi-libs) | Shared Go library of every network function (`libs/tossi-libs`) | Apache-2.0 |
+| TOSSI-DEPLOY | Installer of the platform and the agents | Apache-2.0 |
+| TOSSI NMS | Configuration store and operator console of the core | Apache-2.0 |
+| [TOSSI-ANAF](https://github.com/TOSSI-Foundation/TOSSI-ANAF) | Agents that deploy, watch and repair the core | Apache-2.0 |
+| 3GPP TS 23.501 | System architecture for the 5G System | Specification |
+| 3GPP TS 23.502 | Procedures for the 5G System | Specification |
+| 3GPP TS 24.501 | Non-Access-Stratum (NAS) protocol for 5GS | Specification |
+| 3GPP TS 38.413 | NG Application Protocol (NGAP) | Specification |
+| 3GPP TS 29.244 | PFCP: interface between the control plane and the user plane | Specification |
+| 3GPP TS 29.281 | GPRS Tunnelling Protocol User Plane (GTPv1-U) | Specification |
+| 3GPP TS 35.208 | Milenage test data (test SIMs) | Specification |
