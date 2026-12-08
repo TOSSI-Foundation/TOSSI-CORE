@@ -186,10 +186,22 @@ configuration:
   plmnList: [{mcc: {{ $p.mcc | quote }}, mnc: {{ $p.mnc | quote }}}]
   serviceNameList: [nnwdaf-eventssubscription, nnwdaf-analyticsinfo]
   mongodb: {name: nwdaf, url: {{ include "tossi.mongoUri" . | quote }}}
+{{- if .Values.nwdaf.mtlf }}
+  sbiClient: {h2c: true}       # the MTLF answers plain HTTP/2 (http://nwdaf-mtlf:8080), as in tossi-nwdaf's ML test
+{{- end }}
   readiness: {requireNrfRegistration: true}
   shutdownGracePeriod: 10s
   analytics:
     engines: [NF_LOAD, SLICE_LOAD_LEVEL, NSI_LOAD_LEVEL]
+{{- if .Values.nwdaf.history }}
+    # one-minute aggregates in MongoDB (collection agg_series, 35 days): what predictions and the MTLF learn from
+    history: {enabled: true}
+    prediction:
+      enabled: true
+{{- if .Values.nwdaf.mtlf }}
+      mtlf: {apiRoot: "http://nwdaf-mtlf:8080"}
+{{- end }}
+{{- end }}
     sliceLoad:
       slices: [{sst: {{ $s.sst }}, sd: {{ $s.sd | quote }}, capacity: {{ .Values.nwdaf.slice_capacity }}}]
   dataCollection:

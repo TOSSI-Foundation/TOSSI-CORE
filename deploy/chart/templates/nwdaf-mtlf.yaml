@@ -1,0 +1,94 @@
+{{- /*
+SPDX-FileCopyrightText: 2026 TOSSI Foundation
+SPDX-License-Identifier: Apache-2.0
+
+The NWDAF's MTLF (tossi-nwdaf mtlf/, as its deploy/mtlf/mtlf.yaml): it trains models on the NWDAF's history (database
+nwdaf, collection agg_series) and provides them to the NWDAF, which reaches it at http://nwdaf-mtlf:8080; it notifies
+the NWDAF over https with the core CA. As shipped, training is paused (history_since in the future) and promotion is
+manual: the NWDAF answers predictions with its baseline until a model is validated. The core MongoDB runs without
+users, so the MTLF's credential check does not apply; its model registry is pod-local (emptyDir).
+*/ -}}
+{{- if and .Values.nwdaf.enabled .Values.nwdaf.mtlf }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: nwdaf-mtlf-mongodb-url
+  labels: {{- include "tossi.labels" (list "nwdaf-mtlf" .) | nindent 4 }}
+stringData:
+  url: {{ include "tossi.mongoUri" . | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nwdaf-mtlf
+  labels: {{- include "tossi.labels" (list "nwdaf-mtlf" .) | nindent 4 }}
+spec:
+  selector: {{- include "tossi.selector" (list "nwdaf-mtlf" .) | nindent 4 }}
+  ports:
+    - {name: sbi, port: 8080, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nwdaf-mtlf
+  labels: {{- include "tossi.labels" (list "nwdaf-mtlf" .) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}          # one writer of the model registry
+  selector:
+    matchLabels: {{- include "tossi.selector" (list "nwdaf-mtlf" .) | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tossi.labels" (list "nwdaf-mtlf" .) | nindent 8 }}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      containers:
+        - name: mtlf
+          image: {{ .Values.images.nwdaf_mtlf }}
+          imagePullPolicy: {{ .Values.images.pull_policy }}
+          args:
+            - python
+            - -m
+            - nwdaf_mtlf.server
+            - --registry
+            - /data/registry
+            - --base-url
+            - http://nwdaf-mtlf:8080
+            - --bind
+            - 0.0.0.0:8080
+            - --mongo-url-file
+            - /etc/nwdaf/mongodb/url
+            - --database
+            - nwdaf
+            - --train-every
+            - {{ .Values.nwdaf.mtlf_train_every | default "6h" | quote }}
+            - --notify-ca
+            - /etc/mtlf/ca/ca.crt
+            - --horizon-limited
+            - --anlf-api-root
+            - {{ printf "https://%s:29520" (include "tossi.fqdn" (list "nwdaf" .)) | quote }}
+            - --accuracy-threshold
+            - "50"
+            - --history-since
+            - {{ .Values.nwdaf.mtlf_history_since | default "2100-01-01T00:00:00Z" | quote }}
+          ports:
+            - {name: sbi, containerPort: 8080}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 30, failureThreshold: 4}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: registry, mountPath: /data/registry}
+            - {name: mongodb-url, mountPath: /etc/nwdaf/mongodb, readOnly: true}
+            - {name: ca, mountPath: /etc/mtlf/ca, readOnly: true}
+      volumes:
+        - name: registry
+          emptyDir: {}
+        - name: mongodb-url
+          secret: {secretName: nwdaf-mtlf-mongodb-url, defaultMode: 0400, items: [{key: url, path: url}]}
+        # only the CA certificate: core-ca also holds the CA key, which the MTLF must not see
+        - name: ca
+          secret: {secretName: core-ca, items: [{key: ca.crt, path: ca.crt}]}
+{{- end }}

@@ -197,6 +197,7 @@
     pf_images: >-
       {{ (['nrf', 'amf', 'smf', 'ausf', 'udm', 'udr', 'pcf', 'nssf', 'webui', 'pod_init', 'mongodb']
           + (['kafka'] if kafka.enabled | bool else []) + (['nwdaf'] if nwdaf.enabled | bool else [])
+          + (['nwdaf_mtlf'] if nwdaf.enabled | bool and nwdaf.mtlf | default(true) | bool else [])
           + (['lmf'] if lmf.enabled | bool else []) + (['nef'] if nef.enabled | bool else [])
           + (['senf'] if senf.enabled | bool else []) + (['mcx'] if mcx.enabled | bool else [])
           + (['upf_bess', 'upf_pfcp'] if upf.type == 'bess' else ['eupf']))

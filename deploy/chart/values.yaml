@@ -6,24 +6,25 @@
 
 images:
   pull_policy: IfNotPresent
-  nrf: docker.io/adityagairola23/nrf:3.1.3-fe7e619-tossi
-  amf: docker.io/adityagairola23/amf:3.3.2-14596a1-tossi
-  smf: docker.io/adityagairola23/smf:4.3.3-ef5abcd-tossi
-  ausf: docker.io/adityagairola23/ausf:3.1.2-d490042-tossi
-  udm: docker.io/adityagairola23/udm:3.1.2-343ed07-tossi
-  udr: docker.io/adityagairola23/udr:3.1.2-b0ec22e-tossi
-  pcf: docker.io/adityagairola23/pcf:3.2.2-1da60c7-tossi
-  nssf: docker.io/adityagairola23/nssf:3.1.2-a7268dd-tossi
-  nwdaf: docker.io/adityagairola23/5gc-nwdaf:0.1.0-5684f87-tossi
-  lmf: docker.io/adityagairola23/lmf:1.0.0-8ff02f7-levels-11180847
-  nef: docker.io/adityagairola23/nef:1.2.5-dde021b-tossi
-  senf: docker.io/adityagairola23/senf:0.4.0-d418a50-senf
-  mcx: docker.io/adityagairola23/mcx:0.1.0-c43b352-levels-11180847
-  webui: docker.io/adityagairola23/nms:0.1.140
-  pod_init: docker.io/adityagairola23/pod-init:1.3.1-6412aad
-  upf_bess: docker.io/adityagairola23/upf-bess:2.6.3-f95cc48-logs-11041331
-  upf_pfcp: docker.io/adityagairola23/upf-pfcp:2.6.3-f95cc48-slice-11060351
-  eupf: docker.io/adityagairola23/eupf:1.0.0-4dd0c95-tossi
+  nrf: docker.io/tossifoundation/nrf:1.0.0@sha256:6999572e114fd3d1882e124c942d690a76945dad961b0b8935f6e2d472cfee16
+  amf: docker.io/tossifoundation/amf:1.0.0@sha256:5d8cad33785c46213a3bd1477058649dd71873b42ae43b5e8d8bcdf06d0bc127
+  smf: docker.io/tossifoundation/smf:1.0.0@sha256:44ee7e27066147e193cf16cae82f3c412c8f6c4e1d4714307caa8007f45bfd4e
+  ausf: docker.io/tossifoundation/ausf:1.0.0@sha256:1d73cc61d04eb36b9975bc1ea186f57401bc8c3bcf76953654b4f8b2998128d2
+  udm: docker.io/tossifoundation/udm:1.0.0@sha256:026f4a88c04971842611add7f35ddcd4a2bd5a2e42c7a5d9dc32744abd8b2888
+  udr: docker.io/tossifoundation/udr:1.0.0@sha256:49ae81fd66ee95d25b09d845e760034e1361da9e1f9e01e5ea9bf9576817b81f
+  pcf: docker.io/tossifoundation/pcf:1.0.0@sha256:936bd5a1a1defcb8654afd021312ba25a11c0c320653feb335806ab1959ee9bc
+  nssf: docker.io/tossifoundation/nssf:1.0.0@sha256:94ff5d4988ab7e9b84adf747160215e0b5c8d42bd544b48170e788ae341b734a
+  nwdaf: docker.io/tossifoundation/nwdaf:1.0.0@sha256:c3a49be1393dfeb621d044fd1005de745f9115bc32ceb80c35754db728777e76
+  lmf: docker.io/tossifoundation/lmf:1.0.0@sha256:a63c94c69702196683793abfb05b8c52ba658d746cc527f79173f6a78566d1df
+  nef: docker.io/tossifoundation/nef:1.0.0@sha256:2d46f92c6c2939319fc118fd80d72d5fc5917b826464365df0c5a99a0207ebb8
+  senf: docker.io/tossifoundation/senf:1.0.0@sha256:29f00f408d4ed7f6ca7ee040a41ad270398d3be9ae29c4132621afc251107ff7
+  mcx: docker.io/tossifoundation/mcx:1.0.0@sha256:33a45324076da8ee5628bf762055f708623d09a73ce31a11334b4b7552888235
+  webui: docker.io/tossifoundation/nms:1.0.0
+  pod_init: docker.io/tossifoundation/pod-init:1.3.1-6412aad@sha256:332c24cb44918879230bd08aa6f8c74a1ced582bf4fd65fb83d02915521b92e3
+  upf_bess: docker.io/tossifoundation/upf-bess:1.0.0@sha256:de8316adfaca561e2244bb1155a08e6fdec284d14ff9d53c4b6563b14f5cda87
+  upf_pfcp: docker.io/tossifoundation/upf-pfcp:1.0.0@sha256:2d4706c1d81e0bc9a2c739a07b910b57c7abc0d5a01a92bd619a4ab894f75623
+  eupf: docker.io/tossifoundation/eupf:1.0.0@sha256:7c6f9dec7ca3d73c325b5adc2de0bf48ee0d21579b233927f7df85dbdeeae470
+  nwdaf_mtlf: docker.io/tossifoundation/nwdaf-mtlf:1.0.0   # the NWDAF's model training (MTLF)
   mongodb: docker.io/library/mongo:7.0
   kafka: docker.io/bitnamilegacy/kafka:4.0.0-debian-12-r10
 
@@ -76,6 +77,8 @@ nwdaf:
   enabled: true
   slice_capacity: 5
   upf_events: true
+  history: true
+  mtlf: true
 
 lmf:
   enabled: true
