@@ -19,12 +19,12 @@ images:
   nef: docker.io/tossifoundation/nef:1.0.0@sha256:2d46f92c6c2939319fc118fd80d72d5fc5917b826464365df0c5a99a0207ebb8
   senf: docker.io/tossifoundation/senf:1.0.0@sha256:29f00f408d4ed7f6ca7ee040a41ad270398d3be9ae29c4132621afc251107ff7
   mcx: docker.io/tossifoundation/mcx:1.0.0@sha256:33a45324076da8ee5628bf762055f708623d09a73ce31a11334b4b7552888235
-  webui: docker.io/tossifoundation/nms:1.0.0
+  webui: docker.io/tossifoundation/nms:1.0.0@sha256:46b67f9861cb13b284950f5a2bc095c12303ad0523993fe4ab9e5ad9916991d9
   pod_init: docker.io/tossifoundation/pod-init:1.3.1-6412aad@sha256:332c24cb44918879230bd08aa6f8c74a1ced582bf4fd65fb83d02915521b92e3
   upf_bess: docker.io/tossifoundation/upf-bess:1.0.0@sha256:de8316adfaca561e2244bb1155a08e6fdec284d14ff9d53c4b6563b14f5cda87
   upf_pfcp: docker.io/tossifoundation/upf-pfcp:1.0.0@sha256:2d4706c1d81e0bc9a2c739a07b910b57c7abc0d5a01a92bd619a4ab894f75623
   eupf: docker.io/tossifoundation/eupf:1.0.0@sha256:7c6f9dec7ca3d73c325b5adc2de0bf48ee0d21579b233927f7df85dbdeeae470
-  nwdaf_mtlf: docker.io/tossifoundation/nwdaf-mtlf:1.0.0   # the NWDAF's model training (MTLF)
+  nwdaf_mtlf: docker.io/tossifoundation/nwdaf-mtlf:1.0.0@sha256:09c9a484c675870f6617a6b1832a6ac3b763cd1c69816d9b6acb6122da1ac737   # the NWDAF's model training (MTLF)
   mongodb: docker.io/library/mongo:7.0
   kafka: docker.io/bitnamilegacy/kafka:4.0.0-debian-12-r10
 
